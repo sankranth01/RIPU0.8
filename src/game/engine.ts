@@ -3204,7 +3204,7 @@ export class BedWarsEngine {
 
   private updateVisibility(force = false) {
     this.visThrottleFrame++;
-    if (!force && this.visThrottleFrame % 3 !== 0) {
+    if (!force && this.visThrottleFrame % 4 !== 0) {
       return;
     }
 
@@ -3221,20 +3221,20 @@ export class BedWarsEngine {
     let visibleIslands = 0;
     let frustumCulled = 0;
 
-    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >120u culled)
+    // Reset team base silhouette tracking (base islands 70..180u render as high-res volumetric base silhouettes; >200u culled)
     this.baseSilhouetted.red = false;
     this.baseSilhouetted.blue = false;
     this.baseSilhouetted.yellow = false;
     this.baseSilhouetted.green = false;
 
-    // 1. Merged Island Slab Groups: frustum + distance (>120u cull) + far Sky-Ship silhouette swap (70..78u hysteresis)
+    // 1. Merged Island Slab Groups: frustum + distance (>200u cull) + far Sky-Ship silhouette swap (65..72u hysteresis)
     for (let i = 0; i < this.islandGroups.length; i++) {
       const isl = this.world.islandColliders[i];
       const dx = isl.cx - camX;
       const dz = isl.cz - camZ;
       const distSq = dx * dx + dz * dz;
       const radius = isl.kind === 'center' ? 22 : isl.kind === 'base' ? 13 : 5;
-      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 120 + radius;
+      const maxEdgeDist = isl.kind === 'diamond' ? 120 : 200 + radius;
 
       if (distSq > maxEdgeDist * maxEdgeDist) {
         this.islandGroups[i].visible = false;
@@ -3248,7 +3248,7 @@ export class BedWarsEngine {
 
       if (isl.kind === 'base' && isl.team) {
         const wasBb = this.shipIsBb[isl.team];
-        const useBb = wasBb ? distSq > 4900 : distSq > 6084; // hysteresis: >78u -> billboard, <70u -> 3D ship
+        const useBb = wasBb ? distSq > 4225 : distSq > 5184; // hysteresis: >72u -> billboard, <65u -> 3D ship
         this.shipIsBb[isl.team] = useBb;
         this.baseSilhouetted[isl.team] = useBb;
         if (useBb) {
@@ -3263,7 +3263,7 @@ export class BedWarsEngine {
       else frustumCulled++;
     }
 
-    // 2. Landmark Near-3D (<25u) <-> 2-Triangle Billboard (>30u hysteresis, <=130u) <-> Culled (>130u)
+    // 2. Landmark Near-3D (<65u) <-> Volumetric Billboard (65..180u hysteresis) <-> Culled (>200u)
     let near3dCount = 0;
     let billboardCount = 0;
     let culledLandmarkCount = 0;
@@ -3287,19 +3287,18 @@ export class BedWarsEngine {
         const dz = camZ - lm.z;
         const distSq = dx * dx + dz * dz;
 
-        // Match Diamond island cull distance (92u) so crystals never float in the sky after their island culls
+        // Diamond island cull distance (120u)
         const isDiamondCrystal =
           kind === 'crystal' &&
           Math.abs(lm.x) > 34 &&
           Math.abs(lm.x) < 52 &&
           Math.abs(lm.z) > 34 &&
           Math.abs(lm.z) < 52;
-        if (distSq > (isDiamondCrystal ? 8464 : 14400)) {
+        if (distSq > (isDiamondCrystal ? 14400 : 40000)) {
           culledLandmarkCount++;
           continue;
         }
 
-        // Skip individual sub-landmarks on distant Sky-Ships already rendered as a single ship silhouette
         if (Math.abs(lm.x) > 48 || Math.abs(lm.z) > 48) {
           let tid: TeamId;
           if (lm.x > 48) tid = 'red';
@@ -3313,7 +3312,7 @@ export class BedWarsEngine {
         }
 
         const wasBb = bbState[i];
-        const useBb = wasBb ? distSq >= 625 : distSq > 900; // hysteresis: >30u -> billboard, <25u -> 3D
+        const useBb = wasBb ? distSq >= 4096 : distSq > 4225; // hysteresis: >65u -> billboard, <64u -> 3D (<65u)
         bbState[i] = useBb;
 
         if (!useBb) {

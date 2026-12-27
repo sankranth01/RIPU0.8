@@ -417,7 +417,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     bed_green: trackMat(new THREE.MeshLambertMaterial({ map: woolGreenTex })),
   };
 
-  const placedBlockMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex }));
+  const placedBlockMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex, color: 0xffffff }));
   const tiledVertexMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex, vertexColors: true }));
   const emissiveVertexMat = new THREE.MeshBasicMaterial({ map: neutralBlockTex, vertexColors: true });
   createdMaterials.push(emissiveVertexMat);
@@ -455,7 +455,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   });
   createdMaterials.push(shadowDecalMat);
 
-  // Pre-rendered 2D pixel-art billboard impostor sprites (NearestFilter, generateMipmaps=false, depthWrite=false + alphaTest to prevent Z-fighting/flicker)
+  // Pre-rendered 2D/crossed-quad volumetric impostor sprites (NearestFilter, generateMipmaps=false, alphaTest: 0.5, depthWrite: true, DoubleSide)
   const makeBillboardTex = (w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void) => {
     const c = document.createElement('canvas');
     c.width = w;
@@ -474,199 +474,303 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     createdTextures.push(tex);
     const mat = new THREE.MeshBasicMaterial({
       map: tex,
-      alphaTest: 0.45,
+      alphaTest: 0.5,
       transparent: false,
-      depthWrite: false,
-      side: THREE.FrontSide,
+      depthWrite: true,
+      side: THREE.DoubleSide,
     });
     createdMaterials.push(mat);
     return mat;
   };
 
-  // 1. Center Multi-Tiered Sky Citadel Pagoda sprite (64x80)
-  const pagodaBbMat = makeBillboardTex(64, 80, (ctx) => {
+  // 1. Center Multi-Tiered Sky Citadel Pagoda sprite (128x128)
+  const pagodaBbMat = makeBillboardTex(128, 128, (ctx) => {
     // Tier 1 support pillars & open entrance arch
+    ctx.fillStyle = '#3a2314';
+    ctx.fillRect(18, 88, 12, 40);
+    ctx.fillRect(98, 88, 12, 40);
     ctx.fillStyle = '#5c3a22';
-    ctx.fillRect(11, 56, 6, 24);
-    ctx.fillRect(47, 56, 6, 24);
-    ctx.fillRect(20, 56, 4, 24);
-    ctx.fillRect(40, 56, 4, 24);
-    // Dark-purple/gold portal core inside doorway
-    ctx.fillStyle = '#2a1647';
-    ctx.fillRect(26, 60, 12, 20);
+    ctx.fillRect(36, 88, 8, 40);
+    ctx.fillRect(84, 88, 8, 40);
+
+    // Central stepped dais & stairs
+    ctx.fillStyle = '#7e8896';
+    ctx.fillRect(28, 116, 72, 12);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(36, 112, 56, 4);
+
+    // Glowing portal crystal core inside doorway
+    ctx.fillStyle = '#24123d';
+    ctx.fillRect(48, 90, 32, 28);
+    ctx.fillStyle = '#10b981';
+    ctx.fillRect(52, 94, 24, 22);
     ctx.fillStyle = '#34d399';
-    ctx.fillRect(29, 63, 6, 15);
+    ctx.fillRect(56, 98, 16, 16);
     ctx.fillStyle = '#a7f3d0';
-    ctx.fillRect(30, 65, 3, 8);
-    // Tier 1 overhanging dark-wood & gold roof with upturned corner eaves
-    ctx.fillStyle = '#3f2616';
-    ctx.fillRect(5, 50, 54, 7);
-    ctx.fillStyle = '#75492b';
-    ctx.fillRect(8, 47, 48, 5);
-    ctx.fillStyle = '#e5b235';
-    ctx.fillRect(3, 47, 5, 4); // left upturned eave
-    ctx.fillRect(56, 47, 5, 4); // right upturned eave
-    ctx.fillRect(6, 54, 52, 2);
+    ctx.fillRect(60, 102, 8, 8);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(62, 104, 4, 4);
 
-    // Tier 2 balcony railings & keep wall
-    ctx.fillStyle = '#8c6239';
-    ctx.fillRect(13, 41, 38, 6);
+    // Tier 1 overhanging dark-wood roof & upturned golden eaves
+    ctx.fillStyle = '#2b180d';
+    ctx.fillRect(8, 80, 112, 10);
+    ctx.fillStyle = '#5c3a22';
+    ctx.fillRect(14, 76, 100, 6);
     ctx.fillStyle = '#d9a423';
-    ctx.fillRect(13, 41, 38, 1);
-    ctx.fillStyle = '#5c2b29';
-    ctx.fillRect(17, 32, 30, 10);
-    ctx.fillStyle = '#ffcb6b';
-    ctx.fillRect(24, 34, 4, 5);
-    ctx.fillRect(36, 34, 4, 5);
-    // Tier 2 upturned roof
-    ctx.fillStyle = '#3f2616';
-    ctx.fillRect(10, 27, 44, 6);
-    ctx.fillStyle = '#75492b';
-    ctx.fillRect(14, 24, 36, 4);
-    ctx.fillStyle = '#e5b235';
-    ctx.fillRect(8, 24, 4, 4);
-    ctx.fillRect(52, 24, 4, 4);
+    ctx.fillRect(10, 86, 108, 3);
+    // Upturned golden corner eaves
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(4, 74, 10, 8);
+    ctx.fillRect(2, 70, 6, 6);
+    ctx.fillRect(114, 74, 10, 8);
+    ctx.fillRect(120, 70, 6, 6);
 
-    // Tier 3 upper sanctum & golden roof + spire ornament
-    ctx.fillStyle = '#5c2b29';
-    ctx.fillRect(22, 16, 20, 8);
-    ctx.fillStyle = '#3f2616';
-    ctx.fillRect(17, 12, 30, 5);
-    ctx.fillStyle = '#e5b235';
-    ctx.fillRect(15, 10, 3, 3);
-    ctx.fillRect(46, 10, 3, 3);
-    ctx.fillStyle = '#f7cf47';
-    ctx.fillRect(24, 8, 16, 4);
-    ctx.fillRect(30, 1, 4, 8);
-    ctx.fillStyle = '#fff5b0';
-    ctx.fillRect(31, 0, 2, 4);
-
-    // Tall vertical yellow/white/gold striped banner on right side
-    ctx.fillStyle = '#75492b';
-    ctx.fillRect(49, 28, 9, 2);
+    // Tier 2 balcony deck & keep
+    ctx.fillStyle = '#b4864e';
+    ctx.fillRect(24, 70, 80, 7);
     ctx.fillStyle = '#facc15';
-    ctx.fillRect(51, 30, 6, 34);
+    ctx.fillRect(24, 66, 80, 4);
+    for (let x = 26; x <= 98; x += 12) {
+      ctx.fillRect(x, 68, 4, 6);
+    }
+    // Inner sanctuary wall (cinnabar red / dark wood)
+    ctx.fillStyle = '#5c221e';
+    ctx.fillRect(32, 48, 64, 20);
+    ctx.fillStyle = '#ffcb6b';
+    ctx.fillRect(40, 52, 6, 8);
+    ctx.fillRect(82, 52, 6, 8);
+
+    // Tier 2 upturned roof
+    ctx.fillStyle = '#2b180d';
+    ctx.fillRect(18, 42, 92, 8);
+    ctx.fillStyle = '#5c3a22';
+    ctx.fillRect(24, 38, 80, 6);
+    ctx.fillStyle = '#d9a423';
+    ctx.fillRect(20, 48, 88, 3);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(12, 36, 8, 8);
+    ctx.fillRect(108, 36, 8, 8);
+
+    // Tier 3 upper sanctum & golden roof cap
+    ctx.fillStyle = '#5c221e';
+    ctx.fillRect(42, 24, 44, 16);
+    ctx.fillStyle = '#2b180d';
+    ctx.fillRect(32, 16, 64, 8);
+    ctx.fillStyle = '#d9a423';
+    ctx.fillRect(34, 22, 60, 3);
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(48, 10, 32, 8);
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(54, 4, 20, 8);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(60, 0, 8, 6);
+
+    // Tall vertical yellow/gold striped banner on right side
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(102, 44, 12, 54);
     ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(53, 30, 2, 34);
-    ctx.fillStyle = '#d97706';
-    for (let y = 35; y < 64; y += 8) ctx.fillRect(51, y, 6, 2);
+    ctx.fillRect(106, 44, 4, 54);
+    ctx.fillStyle = '#b45309';
+    for (let by = 50; by < 98; by += 12) {
+      ctx.fillRect(102, by, 12, 3);
+    }
   });
 
-  // 2. Team Sky-Ship Galleon Hull + Sail + Terrace silhouette (64x56)
+  // 2. Team Sky-Ship Galleon Hull + Sail + Terrace silhouette (128x112)
   const makeShipBb = (sailMain: string, sailHi: string, sailShade: string) =>
-    makeBillboardTex(64, 56, (ctx) => {
-      // Stepped floating-island underside cliffs (dirt + pale sand + stone + deepslate keel)
+    makeBillboardTex(128, 112, (ctx) => {
+      // Stepped floating-island underside cliffs
+      ctx.fillStyle = '#262d3a';
+      ctx.fillRect(50, 100, 28, 12);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(36, 90, 56, 12);
+      ctx.fillStyle = '#6b4629';
+      ctx.fillRect(24, 82, 80, 10);
       ctx.fillStyle = '#d8cfa4';
-      ctx.fillRect(6, 39, 52, 3);
-      ctx.fillStyle = '#7e583c';
-      ctx.fillRect(10, 42, 44, 4);
-      ctx.fillStyle = '#647287';
-      ctx.fillRect(17, 46, 30, 5);
-      ctx.fillStyle = '#384254';
-      ctx.fillRect(25, 51, 14, 5);
+      ctx.fillRect(14, 76, 100, 8);
 
-      // Grass rim & wooden plank hull
-      ctx.fillStyle = '#56ae48';
-      ctx.fillRect(5, 36, 54, 3);
-      ctx.fillStyle = '#8b5a2b';
-      ctx.fillRect(9, 32, 46, 6);
+      // Grass rim & wooden hull
+      ctx.fillStyle = '#4da855';
+      ctx.fillRect(10, 72, 108, 6);
+      ctx.fillStyle = '#6e4726';
+      ctx.fillRect(18, 60, 92, 14);
       ctx.fillStyle = '#b4864e';
-      ctx.fillRect(11, 33, 42, 2);
-      // Stern cabin at left & bow ramp at right
-      ctx.fillStyle = '#6e4523';
-      ctx.fillRect(10, 24, 14, 9);
+      ctx.fillRect(20, 62, 88, 4);
       ctx.fillStyle = sailMain;
-      ctx.fillRect(10, 22, 14, 3);
-      ctx.fillStyle = '#e5b235';
-      ctx.fillRect(10, 21, 14, 1);
+      ctx.fillRect(20, 68, 88, 4);
+
+      // Stern cabin at left & open bow ramp at right
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(18, 46, 26, 18);
+      ctx.fillStyle = sailMain;
+      ctx.fillRect(16, 42, 28, 5);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(14, 40, 32, 3);
+
+      ctx.fillStyle = '#b4864e';
+      ctx.fillRect(96, 62, 22, 6);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(116, 58, 6, 8);
 
       // Central wooden mast & crossbeam
-      ctx.fillStyle = '#5c3a21';
-      ctx.fillRect(32, 4, 4, 29);
-      ctx.fillRect(20, 10, 28, 2);
-
-      // Blocky team-colored sail
-      ctx.fillStyle = sailShade;
-      ctx.fillRect(22, 12, 24, 16);
-      ctx.fillStyle = sailMain;
-      ctx.fillRect(23, 12, 21, 14);
-      ctx.fillStyle = sailHi;
-      ctx.fillRect(28, 12, 7, 14);
-      // Top pennant
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(32, 2, 7, 3);
-    });
-
-  // 3. Mid-range Sky-Ship Mast & Team Sail billboard (48x64)
-  const makeMastBb = (sailMain: string, sailHi: string, sailShade: string) =>
-    makeBillboardTex(48, 64, (ctx) => {
-      // Mast pole & crow's nest
       ctx.fillStyle = '#4c301a';
-      ctx.fillRect(21, 5, 6, 59);
+      ctx.fillRect(60, 8, 8, 54);
       ctx.fillStyle = '#8a5a32';
-      ctx.fillRect(22, 6, 3, 58);
-      ctx.fillStyle = '#b4864e';
-      ctx.fillRect(18, 15, 12, 4);
-      // Horizontal crossbeam
+      ctx.fillRect(56, 26, 16, 6);
       ctx.fillStyle = '#5c3a21';
-      ctx.fillRect(5, 18, 38, 3);
-      // Blocky team-colored billowing sail
+      ctx.fillRect(38, 16, 52, 4);
+
+      // Billowing team-colored sail
       ctx.fillStyle = sailShade;
-      ctx.fillRect(7, 21, 34, 28);
+      ctx.fillRect(40, 20, 48, 30);
       ctx.fillStyle = sailMain;
-      ctx.fillRect(8, 21, 31, 26);
+      ctx.fillRect(42, 20, 44, 28);
       ctx.fillStyle = sailHi;
-      ctx.fillRect(18, 21, 10, 26);
-      ctx.fillStyle = '#facc15';
-      ctx.fillRect(8, 21, 32, 2);
-      ctx.fillRect(8, 44, 32, 2);
-      // Pennant at peak
+      ctx.fillRect(52, 20, 16, 28);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(40, 18, 48, 3);
+      ctx.fillRect(42, 46, 44, 3);
+
+      // Top pennant
       ctx.fillStyle = sailMain;
-      ctx.fillRect(25, 2, 12, 5);
+      ctx.fillRect(62, 4, 16, 6);
       ctx.fillStyle = '#facc15';
-      ctx.fillRect(23, 0, 3, 5);
+      ctx.fillRect(60, 2, 4, 8);
     });
 
-  // 4. Tall layered blocky pine tree sprite (40x64)
-  const pineBbMat = makeBillboardTex(40, 64, (ctx) => {
-    ctx.fillStyle = '#4b311c';
-    ctx.fillRect(17, 40, 6, 24);
+  // 3. Mid-range Sky-Ship Mast & Team Sail billboard (64x128)
+  const makeMastBb = (sailMain: string, sailHi: string, sailShade: string) =>
+    makeBillboardTex(64, 128, (ctx) => {
+      // Mast pole & crow's nest
+      ctx.fillStyle = '#3a2314';
+      ctx.fillRect(28, 10, 8, 118);
+      ctx.fillStyle = '#6e4726';
+      ctx.fillRect(30, 10, 4, 118);
+      ctx.fillStyle = '#8a5a32';
+      ctx.fillRect(22, 32, 20, 8);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(22, 32, 20, 2);
+
+      // Crossbeams
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(6, 38, 52, 5);
+      ctx.fillRect(12, 94, 40, 4);
+
+      // Billowing team sail
+      ctx.fillStyle = sailShade;
+      ctx.fillRect(8, 42, 48, 52);
+      ctx.fillStyle = sailMain;
+      ctx.fillRect(10, 42, 44, 48);
+      ctx.fillStyle = sailHi;
+      ctx.fillRect(22, 42, 16, 48);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(8, 42, 48, 3);
+      ctx.fillRect(10, 88, 44, 3);
+
+      // Pennant at top
+      ctx.fillStyle = sailMain;
+      ctx.fillRect(32, 4, 18, 8);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(29, 0, 5, 12);
+    });
+
+  // 4. Tall layered blocky pine tree sprite (64x128) with solid volumetric canopy
+  const pineBbMat = makeBillboardTex(64, 128, (ctx) => {
+    // Solid trunk with bark highlight
+    ctx.fillStyle = '#3a2314';
+    ctx.fillRect(26, 80, 12, 48);
+    ctx.fillStyle = '#4c301a';
+    ctx.fillRect(28, 80, 8, 48);
     ctx.fillStyle = '#6e4a2b';
-    ctx.fillRect(18, 40, 2, 24);
-    // 4 stacked conical pine foliage tiers
-    ctx.fillStyle = '#1b4f26';
-    ctx.fillRect(4, 35, 32, 10);
-    ctx.fillRect(7, 25, 26, 11);
-    ctx.fillRect(10, 15, 20, 11);
-    ctx.fillRect(14, 5, 12, 11);
-    ctx.fillStyle = '#2d7539';
-    ctx.fillRect(6, 36, 24, 7);
-    ctx.fillRect(9, 26, 19, 8);
-    ctx.fillRect(12, 16, 14, 8);
-    ctx.fillRect(15, 6, 8, 8);
-    ctx.fillStyle = '#4da855';
-    ctx.fillRect(16, 2, 8, 5);
-    ctx.fillRect(18, 0, 4, 3);
+    ctx.fillRect(30, 80, 4, 48);
+
+    // 5 stacked conical foliage tiers with solid canopy top
+    // Tier 5 (bottom)
+    ctx.fillStyle = '#143d1c';
+    ctx.fillRect(4, 78, 56, 14);
+    ctx.fillStyle = '#1d5427';
+    ctx.fillRect(6, 74, 52, 10);
+    ctx.fillStyle = '#2b7838';
+    ctx.fillRect(10, 70, 44, 8);
+    ctx.fillStyle = '#3ea64d';
+    ctx.fillRect(16, 70, 32, 3);
+
+    // Tier 4
+    ctx.fillStyle = '#143d1c';
+    ctx.fillRect(8, 60, 48, 12);
+    ctx.fillStyle = '#1d5427';
+    ctx.fillRect(10, 56, 44, 10);
+    ctx.fillStyle = '#2b7838';
+    ctx.fillRect(14, 52, 36, 8);
+    ctx.fillStyle = '#3ea64d';
+    ctx.fillRect(18, 52, 28, 3);
+
+    // Tier 3
+    ctx.fillStyle = '#143d1c';
+    ctx.fillRect(12, 42, 40, 12);
+    ctx.fillStyle = '#1d5427';
+    ctx.fillRect(14, 38, 36, 10);
+    ctx.fillStyle = '#2b7838';
+    ctx.fillRect(18, 34, 28, 8);
+    ctx.fillStyle = '#4bb85c';
+    ctx.fillRect(22, 34, 20, 3);
+
+    // Tier 2
+    ctx.fillStyle = '#143d1c';
+    ctx.fillRect(16, 24, 32, 12);
+    ctx.fillStyle = '#236630';
+    ctx.fillRect(18, 20, 28, 10);
+    ctx.fillStyle = '#348e43';
+    ctx.fillRect(22, 16, 20, 8);
+    ctx.fillStyle = '#4bb85c';
+    ctx.fillRect(24, 16, 16, 3);
+
+    // Tier 1 (top cone & canopy apex)
+    ctx.fillStyle = '#1d5427';
+    ctx.fillRect(22, 10, 20, 8);
+    ctx.fillStyle = '#2e803c';
+    ctx.fillRect(24, 6, 16, 6);
+    ctx.fillStyle = '#54cc68';
+    ctx.fillRect(28, 2, 8, 6);
+    ctx.fillStyle = '#7bf08e';
+    ctx.fillRect(30, 0, 4, 3);
   });
 
-  // 5. Glowing Sky Crystal Cluster sprite (36x44)
-  const crystalBbMat = makeBillboardTex(36, 44, (ctx) => {
-    // Stone base
-    ctx.fillStyle = '#384254';
-    ctx.fillRect(6, 32, 24, 12);
-    ctx.fillStyle = '#647287';
-    ctx.fillRect(8, 33, 18, 6);
-    // Jagged cyan/emerald crystal shards
-    ctx.fillStyle = '#0ea5e9';
-    ctx.fillRect(14, 4, 8, 30);
-    ctx.fillRect(7, 15, 6, 19);
-    ctx.fillRect(23, 12, 6, 22);
-    ctx.fillStyle = '#67e8f9';
-    ctx.fillRect(15, 6, 5, 24);
-    ctx.fillRect(8, 17, 3, 14);
-    ctx.fillRect(24, 14, 3, 16);
-    ctx.fillStyle = '#e0fbff';
-    ctx.fillRect(16, 7, 2, 10);
+  // 5. Glowing Sky Crystal Cluster sprite (64x80)
+  const crystalBbMat = makeBillboardTex(64, 80, (ctx) => {
+    // Dark slate pedestal base
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(12, 56, 40, 24);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(14, 58, 36, 12);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(18, 56, 28, 4);
+
+    // Central sharp cyan crystal
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(24, 8, 16, 52);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(26, 12, 10, 44);
+    ctx.fillStyle = '#e0f2fe';
+    ctx.fillRect(28, 14, 4, 20);
+
+    // Left shard
+    ctx.fillStyle = '#0369a1';
+    ctx.fillRect(12, 26, 12, 34);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(14, 28, 6, 26);
+
+    // Right emerald shard
+    ctx.fillStyle = '#0f766e';
+    ctx.fillRect(40, 22, 12, 38);
+    ctx.fillStyle = '#34d399';
+    ctx.fillRect(42, 24, 6, 30);
+
+    // Bright tip highlights
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(28, 4, 4, 8);
+    ctx.fillRect(14, 24, 3, 4);
+    ctx.fillRect(42, 20, 3, 4);
   });
 
   return {
