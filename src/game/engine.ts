@@ -172,8 +172,8 @@ interface NpcCluster {
 
 
 const OCCLUSION_CHECK_INTERVAL = 2;
-const MAX_PIXEL_RATIO = 0.85;
-const MOBILE_PIXEL_RATIO = 0.85;
+const MAX_PIXEL_RATIO = 0.8;
+const MOBILE_PIXEL_RATIO = 0.8;
 const PARTICLE_POOL_SIZE = 40;
 const PARTICLE_BASE_SIZE = 0.18;
 const PICKUP_POOL_CAPACITY = 48;
@@ -425,6 +425,7 @@ export class BedWarsEngine {
   private lastTime = 0;
   private hudEmitAccum = 0;
   private titleAngle = 0.35;
+  private visThrottleFrame = 0;
 
   private cleanupFns: Array<() => void> = [];
 
@@ -1258,6 +1259,8 @@ export class BedWarsEngine {
     this.viewModel.root.visible = true;
     this.syncBodyState();
     this.renderer.domElement.focus();
+    this.visThrottleFrame = 0;
+    this.updateVisibility(true);
     this.emitHud();
   }
 
@@ -1569,7 +1572,10 @@ export class BedWarsEngine {
     const onPointerDown = (e: PointerEvent) => {
       if (this.phase !== 'playing' || this.shopOpen) return;
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
-        // Multi-touch safe drag-to-aim anywhere on the open screen
+        // Multi-touch safe drag-to-aim anywhere on the open screen (never steal touches from buttons/joystick)
+        if (this.dragLookActive && this.lookPointerId !== null && this.lookPointerId !== e.pointerId) {
+          return;
+        }
         this.lookPointerId = e.pointerId;
         this.lastDragX = e.clientX;
         this.lastDragY = e.clientY;
@@ -1603,6 +1609,13 @@ export class BedWarsEngine {
 
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerId === this.lookPointerId) {
+        try {
+          if (canvas.hasPointerCapture?.(e.pointerId)) {
+            canvas.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore release errors
+        }
         this.lookPointerId = null;
         this.dragLookActive = false;
       }
@@ -3189,7 +3202,12 @@ export class BedWarsEngine {
     return false;
   }
 
-  private updateVisibility() {
+  private updateVisibility(force = false) {
+    this.visThrottleFrame++;
+    if (!force && this.visThrottleFrame % 3 !== 0) {
+      return;
+    }
+
     this.camera.updateMatrixWorld();
     _projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreenMat);
@@ -3203,20 +3221,20 @@ export class BedWarsEngine {
     let visibleIslands = 0;
     let frustumCulled = 0;
 
-    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >130u culled)
+    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >120u culled)
     this.baseSilhouetted.red = false;
     this.baseSilhouetted.blue = false;
     this.baseSilhouetted.yellow = false;
     this.baseSilhouetted.green = false;
 
-    // 1. Merged Island Slab Groups: frustum + distance (>130u cull) + far Sky-Ship silhouette swap (70..78u hysteresis)
+    // 1. Merged Island Slab Groups: frustum + distance (>120u cull) + far Sky-Ship silhouette swap (70..78u hysteresis)
     for (let i = 0; i < this.islandGroups.length; i++) {
       const isl = this.world.islandColliders[i];
       const dx = isl.cx - camX;
       const dz = isl.cz - camZ;
       const distSq = dx * dx + dz * dz;
       const radius = isl.kind === 'center' ? 22 : isl.kind === 'base' ? 13 : 5;
-      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 130 + radius;
+      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 120 + radius;
 
       if (distSq > maxEdgeDist * maxEdgeDist) {
         this.islandGroups[i].visible = false;
@@ -3276,7 +3294,7 @@ export class BedWarsEngine {
           Math.abs(lm.x) < 52 &&
           Math.abs(lm.z) > 34 &&
           Math.abs(lm.z) < 52;
-        if (distSq > (isDiamondCrystal ? 8464 : 16900)) {
+        if (distSq > (isDiamondCrystal ? 8464 : 14400)) {
           culledLandmarkCount++;
           continue;
         }
@@ -3384,7 +3402,7 @@ export class BedWarsEngine {
       }
     }
 
-    // Distant Sky-Ship silhouettes (2-triangle billboard when shipIsBb is active and <=145u; >145u culled)
+    // Distant Sky-Ship silhouettes (2-triangle billboard when shipIsBb is active and <=120u; >120u culled)
     const shipBbCounts: Record<TeamId, number> = { red: 0, blue: 0, yellow: 0, green: 0 };
     const shipList = this.landmarksByKind.ship;
     for (let i = 0; i < shipList.length; i++) {
@@ -3393,7 +3411,7 @@ export class BedWarsEngine {
       const dx = camX - lm.x;
       const dz = camZ - lm.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq > 21025) {
+      if (distSq > 14400) {
         culledLandmarkCount++;
         continue;
       }
@@ -3469,7 +3487,7 @@ export class BedWarsEngine {
       bed.visible = !this.bedOccluded.get(tid);
     }
 
-    // 5. Alive bots (frustum + >130u cull + occlusion + 1-mesh LOD >=10m)
+    // 5. Alive bots (frustum + >120u cull + occlusion + 1-mesh LOD >=10m)
     const isPlaying = this.phase === 'playing';
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
@@ -3480,7 +3498,7 @@ export class BedWarsEngine {
       const bdx = bot.x - camX;
       const bdz = bot.z - camZ;
       const bDistSq = bdx * bdx + bdz * bdz;
-      if (bDistSq > 16900) {
+      if (bDistSq > 14400) {
         bot.rig.root.visible = false;
         frustumCulled++;
         continue;
@@ -3602,7 +3620,7 @@ export class BedWarsEngine {
       const dz = cp.z - camZ;
       const distSq = dx * dx + dz * dz;
       const isDiaCrystal = Math.abs(cp.x) > 34 && Math.abs(cp.x) < 52 && Math.abs(cp.z) > 34 && Math.abs(cp.z) < 52;
-      const hideCrystal = distSq > (isDiaCrystal ? 8464 : 16900) || (cp.team !== undefined && this.baseSilhouetted[cp.team]);
+      const hideCrystal = distSq > (isDiaCrystal ? 8464 : 14400) || (cp.team !== undefined && this.baseSilhouetted[cp.team]);
       if (hideCrystal) {
         _vec3.set(cp.x, -999, cp.z);
         _quat.identity();

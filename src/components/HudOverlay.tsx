@@ -123,11 +123,29 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore release errors
+      }
       if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
       onVirtualKey(code, false);
     },
     onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore release errors
+      }
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
+      onVirtualKey(code, false);
+    },
+    onLostPointerCapture: () => {
       if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
       onVirtualKey(code, false);
     },
@@ -559,11 +577,29 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               }}
               onPointerUp={(e) => {
                 e.stopPropagation();
+                try {
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore release errors
+                }
                 setPressedBtn((curr) => (curr === 'place' ? null : curr));
                 onPlaceHold?.(false);
               }}
               onPointerCancel={(e) => {
                 e.stopPropagation();
+                try {
+                  if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                } catch {
+                  // ignore release errors
+                }
+                setPressedBtn((curr) => (curr === 'place' ? null : curr));
+                onPlaceHold?.(false);
+              }}
+              onLostPointerCapture={() => {
                 setPressedBtn((curr) => (curr === 'place' ? null : curr));
                 onPlaceHold?.(false);
               }}
