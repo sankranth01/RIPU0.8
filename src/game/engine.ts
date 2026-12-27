@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { sfx } from './audio';
 import {
-  ArenaPropAssets,
+  ArenaLandmarkAssets,
   BLOCK_SIMPLE_COLORS,
   BotRig,
   ViewModelRig,
   applyArmorColorToBot,
   buildArenaIslandMeshes,
-  buildArenaPropAssets,
+  buildArenaLandmarkAssets,
   buildBedModel,
   buildBotModel,
   buildFirstPersonViewModel,
@@ -29,6 +29,7 @@ import {
 import { MaterialBank, createMaterialBank } from './textures';
 import {
   ArmorTier,
+  BASE_HALF,
   BlockType,
   BotRole,
   DEFAULT_INVENTORY,
@@ -58,7 +59,7 @@ import {
   MAX_PLACE_REACH,
   resolveBlockPlacement,
 } from './bridging';
-import { ArenaProp, PropKind, VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
+import { ArenaLandmark, LandmarkKind, VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
 
 const PLAYER_HALF_W = 0.3;
 const PLAYER_HEIGHT = 1.75;
@@ -67,7 +68,7 @@ const EYE_HEIGHT = 1.56;
 const CROUCH_EYE_HEIGHT = EYE_HEIGHT - CROUCH_HEIGHT_DROP;
 const GRAVITY = 28;
 const JUMP_VEL = 9.4;
-const WALK_SPEED = 7.6;
+const WALK_SPEED = 7.5;
 const SPRINT_SPEED = 9.4;
 const SNEAK_SPEED = 3.2;
 const VOID_Y = -18;
@@ -245,8 +246,18 @@ export class BedWarsEngine {
   private islandBoxes: THREE.Box3[] = [];
   private islandDisposables: THREE.BufferGeometry[] = [];
   private islandBeaconMesh: THREE.Mesh | null = null;
-  private propAssets!: ArenaPropAssets;
-  private propMeshes: THREE.InstancedMesh[] = [];
+  private landmarkAssets!: ArenaLandmarkAssets;
+  private landmarksByKind: Record<LandmarkKind, ArenaLandmark[]> = {
+    watchtower: [],
+    tree: [],
+    archway: [],
+    shrine: [],
+    base: [],
+  };
+  private landmark3dMeshes: Partial<Record<Exclude<LandmarkKind, 'base'>, THREE.InstancedMesh>> = {};
+  private billboardMeshes: Partial<Record<LandmarkKind, THREE.InstancedMesh>> = {};
+  private shadowDecalMesh: THREE.InstancedMesh | null = null;
+  private shadowDecalCapacity = 0;
   private skyDome: THREE.Mesh;
   private placedBlocksMesh!: THREE.InstancedMesh;
   private placedCapacity = INITIAL_PLACED_CAPACITY;
@@ -254,18 +265,26 @@ export class BedWarsEngine {
   private occlusionFrame = 0;
   private bedMeshes: Map<TeamId, THREE.Object3D> = new Map();
   private bedOccluded: Map<TeamId, boolean> = new Map();
+  private baseSilhouetted: Record<TeamId, boolean> = {
+    red: false,
+    blue: false,
+    yellow: false,
+    green: false,
+  };
   private cloudMesh!: THREE.InstancedMesh;
   private cloudMat!: THREE.MeshLambertMaterial;
   private cloudData: CloudInstanceData[] = [];
   private crystalMesh!: THREE.InstancedMesh;
-  private crystalPlacements: Array<{ x: number; baseY: number; z: number; scale: number; phase: number }> = [];
-  private npcGroups: NpcCluster[] = [];
+  private crystalPlacements: Array<{ x: number; baseY: number; z: number; scale: number; phase: number; isShrine: boolean }> = [];
+  private npcGroups: Array<NpcCluster & { team: TeamId }> = [];
   private npcLabels: THREE.Object3D[] = [];
   private renderStatsSnapshot = {
     islandMeshes: 0,
     visibleIslands: 0,
-    propBatches: 0,
-    propInstances: 0,
+    near3dLandmarks: 0,
+    billboardLandmarks: 0,
+    culledLandmarks: 0,
+    shadowDecals: 0,
     placedBlocks: 0,
     frustumCulledObjects: 0,
   };
@@ -434,9 +453,9 @@ export class BedWarsEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x74b2eb);
-    this.scene.fog = new THREE.Fog(0x9ccbf5, 180, 460);
+    this.scene.fog = new THREE.Fog(0x9ccbf5, 160, 280);
 
-    this.camera = new THREE.PerspectiveCamera(72, initW / initH, 0.1, 520);
+    this.camera = new THREE.PerspectiveCamera(72, initW / initH, 0.1, 290);
     this.scene.add(this.camera);
 
     // Minimal 2-light rig: HemisphereLight + single DirectionalLight (zero PointLights, zero shadows)
@@ -448,7 +467,7 @@ export class BedWarsEngine {
     sun.castShadow = false;
     this.scene.add(sun);
 
-    // Sky dome (centered on camera each frame so it never clips against camera.far=520)
+    // Sky dome (centered on camera each frame so it stays inside camera.far=290)
     this.skyDome = buildSkyDome();
     this.scene.add(this.skyDome);
 
@@ -459,11 +478,11 @@ export class BedWarsEngine {
     this.placedBlocksMesh = this.createPlacedBlocksMesh(this.placedCapacity);
     this.scene.add(this.placedBlocksMesh);
 
-    // Precompute major solid island occluders (72x72 Center + 4x 44x44 Team Base Islands at 120 dist)
-    this.occluders = [{ x: 0, y: 0, z: 0, radius: 34, topY: 9.5 }];
+    // Precompute major solid island occluders (44x44 Center + 4x 26x26 Team Base Islands at 68 dist)
+    this.occluders = [{ x: 0, y: 0, z: 0, radius: 20, topY: 8.5 }];
     for (const tid of TEAM_ORDER) {
       const c = TEAM_CONFIGS[tid].islandCenter;
-      this.occluders.push({ x: c.x, y: 0, z: c.z, radius: 21, topY: 8.5 });
+      this.occluders.push({ x: c.x, y: 0, z: c.z, radius: 12.5, topY: 6.5 });
       this.bedOccluded.set(tid, false);
     }
 
@@ -587,16 +606,16 @@ export class BedWarsEngine {
       opacity: 0.86,
     });
     const positions = [
-      [-155, 36, -125],
-      [135, 38, -108],
-      [-128, 42, 132],
-      [148, 34, 118],
-      [-45, -20, -145],
-      [62, -22, 138],
-      [158, -18, -24],
-      [-162, -20, 28],
-      [0, 44, -48],
-      [42, 40, 36],
+      [-105, 32, -88],
+      [96, 34, -76],
+      [-92, 36, 94],
+      [104, 30, 84],
+      [-32, -16, -98],
+      [44, -18, 95],
+      [108, -15, -18],
+      [-110, -16, 22],
+      [0, 38, -32],
+      [28, 34, 24],
     ];
     this.cloudMesh = new THREE.InstancedMesh(this.boxGeo, this.cloudMat, positions.length * 2);
     this.cloudMesh.frustumCulled = true;
@@ -605,11 +624,11 @@ export class BedWarsEngine {
 
     for (let i = 0; i < positions.length; i++) {
       const [px, py, pz] = positions[i];
-      const w = 18 + (i % 3) * 6;
-      const d = 10 + (i % 2) * 4;
-      const speed = 0.65 + (i % 3) * 0.2;
-      this.cloudData.push({ x: px, y: py, z: pz, w, h: 3.0, d, speed });
-      this.cloudData.push({ x: px + 2.5, y: py + 2.0, z: pz - 1.0, w: w * 0.58, h: 2.2, d: d * 0.6, speed });
+      const w = 16 + (i % 3) * 5;
+      const d = 9 + (i % 2) * 3;
+      const speed = 0.6 + (i % 3) * 0.2;
+      this.cloudData.push({ x: px, y: py, z: pz, w, h: 2.8, d, speed });
+      this.cloudData.push({ x: px + 2.2, y: py + 1.8, z: pz - 0.8, w: w * 0.58, h: 2.0, d: d * 0.6, speed });
     }
     this.updateCloudMatrices();
     this.scene.add(this.cloudMesh);
@@ -629,31 +648,31 @@ export class BedWarsEngine {
   }
 
   private buildShrineCrystals() {
-    this.propAssets = buildArenaPropAssets();
+    this.landmarkAssets = buildArenaLandmarkAssets();
     this.crystalPlacements = [];
     const crystalColors: number[] = [];
 
-    // 1. Center temple main emerald spire crystal
-    this.crystalPlacements.push({ x: 0.5, baseY: 11.4, z: 0.5, scale: 1.28, phase: 0 });
+    // 1. Center temple main emerald spire crystal (index 0, not part of shrine billboards)
+    this.crystalPlacements.push({ x: 0.5, baseY: 9.6, z: 0.5, scale: 1.2, phase: 0, isShrine: false });
     crystalColors.push(0x34d399);
 
     // 2. 4 Center generator shrine pedestal crystals (East/West = Emerald, North/South = Diamond)
     const centerShrines: Array<[number, number, number]> = [
-      [16, -4, 0x34d399],
-      [-16, 4, 0x34d399],
-      [4, 16, 0x38bdf8],
-      [-4, -16, 0x38bdf8],
+      [11, -3, 0x34d399],
+      [-11, 3, 0x34d399],
+      [3, 11, 0x38bdf8],
+      [-3, -11, 0x38bdf8],
     ];
     for (let i = 0; i < centerShrines.length; i++) {
       const [sx, sz, col] = centerShrines[i];
-      this.crystalPlacements.push({ x: sx + 0.5, baseY: 6.9, z: sz + 0.5, scale: 0.9, phase: 1.1 + i * 0.9 });
+      this.crystalPlacements.push({ x: sx + 0.5, baseY: 5.5, z: sz + 0.5, scale: 0.85, phase: 1.1 + i * 0.9, isShrine: true });
       crystalColors.push(col);
     }
 
     // 3. 4 Diamond Island crystals
     for (let i = 0; i < DIAMOND_ISLANDS.length; i++) {
       const d = DIAMOND_ISLANDS[i];
-      this.crystalPlacements.push({ x: d.x + 0.5, baseY: 6.2, z: d.z + 0.5, scale: 0.96, phase: 2.3 + i * 0.8 });
+      this.crystalPlacements.push({ x: d.x + 0.5, baseY: 5.3, z: d.z + 0.5, scale: 0.85, phase: 2.3 + i * 0.8, isShrine: true });
       crystalColors.push(0x38bdf8);
     }
 
@@ -662,13 +681,13 @@ export class BedWarsEngine {
       const cfg = TEAM_CONFIGS[TEAM_ORDER[i]];
       const fgx = Math.floor(cfg.forgePos.x);
       const fgz = Math.floor(cfg.forgePos.z);
-      this.crystalPlacements.push({ x: fgx + 0.5, baseY: 2.85, z: fgz + 0.5, scale: 0.65, phase: 0.6 + i * 1.3 });
+      this.crystalPlacements.push({ x: fgx + 0.5, baseY: 2.75, z: fgz + 0.5, scale: 0.62, phase: 0.6 + i * 1.3, isShrine: false });
       crystalColors.push(0xfacc15);
     }
 
     // Single InstancedMesh draw call for all 13 floating crystals across the arena
     const count = this.crystalPlacements.length;
-    this.crystalMesh = new THREE.InstancedMesh(this.propAssets.crystalGeo, this.propAssets.crystalMat, count);
+    this.crystalMesh = new THREE.InstancedMesh(this.landmarkAssets.crystalGeo, this.landmarkAssets.crystalMat, count);
     this.crystalMesh.frustumCulled = false;
     this.crystalMesh.castShadow = false;
     this.crystalMesh.receiveShadow = false;
@@ -689,12 +708,13 @@ export class BedWarsEngine {
 
     for (const tid of TEAM_ORDER) {
       const cfg = TEAM_CONFIGS[tid];
-      const shopNpc = buildNpcModel('shop', tid, this.materials.contactShadowTex);
+      const shopNpc = buildNpcModel('shop', tid);
       shopNpc.position.set(cfg.shopNpcPos.x, cfg.shopNpcPos.y, cfg.shopNpcPos.z);
       shopNpc.lookAt(cfg.islandCenter.x, cfg.shopNpcPos.y, cfg.islandCenter.z);
       enableFrustumCulling(shopNpc);
       this.scene.add(shopNpc);
       this.npcGroups.push({
+        team: tid,
         group: shopNpc,
         sphere: new THREE.Sphere(new THREE.Vector3(cfg.shopNpcPos.x, cfg.shopNpcPos.y + 1.0, cfg.shopNpcPos.z), 1.6),
         occluded: false,
@@ -702,12 +722,13 @@ export class BedWarsEngine {
       const shopLbl = shopNpc.getObjectByName('npcLabel');
       if (shopLbl) this.npcLabels.push(shopLbl);
 
-      const upgNpc = buildNpcModel('upgrade', tid, this.materials.contactShadowTex);
+      const upgNpc = buildNpcModel('upgrade', tid);
       upgNpc.position.set(cfg.upgradeNpcPos.x, cfg.upgradeNpcPos.y, cfg.upgradeNpcPos.z);
       upgNpc.lookAt(cfg.islandCenter.x, cfg.upgradeNpcPos.y, cfg.islandCenter.z);
       enableFrustumCulling(upgNpc);
       this.scene.add(upgNpc);
       this.npcGroups.push({
+        team: tid,
         group: upgNpc,
         sphere: new THREE.Sphere(new THREE.Vector3(cfg.upgradeNpcPos.x, cfg.upgradeNpcPos.y + 1.0, cfg.upgradeNpcPos.z), 1.6),
         occluded: false,
@@ -787,7 +808,7 @@ export class BedWarsEngine {
 
   private spawnBot(team: TeamId, name: string, role: BotRole, offsetX: number) {
     const cfg = TEAM_CONFIGS[team];
-    const rig = buildBotModel(team, name, this.materials.contactShadowTex);
+    const rig = buildBotModel(team, name);
     const sx = cfg.spawnPos.x + (cfg.bridgeDir.x === 0 ? offsetX : 0);
     const sz = cfg.spawnPos.z + (cfg.bridgeDir.z === 0 ? offsetX : 0);
     rig.root.position.set(sx, cfg.spawnPos.y, sz);
@@ -909,9 +930,23 @@ export class BedWarsEngine {
       this.scene.remove(this.islandBeaconMesh);
       this.islandBeaconMesh = null;
     }
-    for (let i = 0; i < this.propMeshes.length; i++) {
-      this.scene.remove(this.propMeshes[i]);
-      this.propMeshes[i].dispose();
+    for (const m of Object.values(this.landmark3dMeshes)) {
+      if (m) {
+        this.scene.remove(m);
+        m.dispose();
+      }
+    }
+    for (const m of Object.values(this.billboardMeshes)) {
+      if (m) {
+        this.scene.remove(m);
+        m.dispose();
+      }
+    }
+    if (this.shadowDecalMesh) {
+      this.scene.remove(this.shadowDecalMesh);
+      this.shadowDecalMesh.dispose();
+      this.shadowDecalMesh = null;
+      this.shadowDecalCapacity = 0;
     }
     for (let i = 0; i < this.islandDisposables.length; i++) {
       this.islandDisposables[i].dispose();
@@ -919,12 +954,14 @@ export class BedWarsEngine {
     this.islandGroups = [];
     this.islandBoxes = [];
     this.islandDisposables = [];
-    this.propMeshes = [];
+    this.landmark3dMeshes = {};
+    this.billboardMeshes = {};
+    this.landmarksByKind = { watchtower: [], tree: [], archway: [], shrine: [], base: [] };
   }
 
   private ensureIslandsBuilt() {
     if (this.islandGroups.length > 0) return;
-    const built = buildArenaIslandMeshes(this.world.islandColliders, this.materials);
+    const built = buildArenaIslandMeshes(this.world.islandColliders, this.world.arenaProps, this.materials);
     this.islandGroups = built.groups;
     this.islandDisposables = built.disposables;
     this.islandBoxes = [];
@@ -947,65 +984,74 @@ export class BedWarsEngine {
       meshCount += 1;
     }
 
-    // Batch all repeated static arena props into 5 InstancedMesh draw calls (tree, rock, chest, banner, moss)
-    const buckets: Record<PropKind, ArenaProp[]> = {
-      tree: [],
-      rock: [],
-      chest: [],
-      banner: [],
-      moss: [],
-    };
-    for (let i = 0; i < this.world.arenaProps.length; i++) {
-      const p = this.world.arenaProps[i];
-      buckets[p.kind].push(p);
+    // Group landmarks by kind for Near-3D (<28u) <-> 2-triangle Billboard (28-120u) <-> Culled (>130u)
+    this.landmarksByKind = { watchtower: [], tree: [], archway: [], shrine: [], base: [] };
+    for (let i = 0; i < this.world.arenaLandmarks.length; i++) {
+      const lm = this.world.arenaLandmarks[i];
+      this.landmarksByKind[lm.kind].push(lm);
     }
 
-    const propConfigs: Array<{ kind: PropKind; geo: THREE.BufferGeometry; tintMode: 'none' | 'natural' | 'team' }> = [
-      { kind: 'tree', geo: this.propAssets.treeGeo, tintMode: 'natural' },
-      { kind: 'rock', geo: this.propAssets.rockGeo, tintMode: 'natural' },
-      { kind: 'chest', geo: this.propAssets.chestGeo, tintMode: 'none' },
-      { kind: 'banner', geo: this.propAssets.bannerGeo, tintMode: 'team' },
-      { kind: 'moss', geo: this.propAssets.mossGeo, tintMode: 'none' },
+    const near3dConfigs: Array<{ kind: Exclude<LandmarkKind, 'base'>; geo: THREE.BufferGeometry }> = [
+      { kind: 'watchtower', geo: this.landmarkAssets.watchtower3dGeo },
+      { kind: 'tree', geo: this.landmarkAssets.tree3dGeo },
+      { kind: 'archway', geo: this.landmarkAssets.archway3dGeo },
+      { kind: 'shrine', geo: this.landmarkAssets.shrine3dGeo },
     ];
-
-    let totalProps = 0;
-    for (let ci = 0; ci < propConfigs.length; ci++) {
-      const cfg = propConfigs[ci];
-      const list = buckets[cfg.kind];
+    for (let ci = 0; ci < near3dConfigs.length; ci++) {
+      const { kind, geo } = near3dConfigs[ci];
+      const list = this.landmarksByKind[kind];
       if (list.length === 0) continue;
-      const im = new THREE.InstancedMesh(cfg.geo, this.materials.tiledVertexMat, list.length);
-      im.frustumCulled = true;
+      const im = new THREE.InstancedMesh(geo, this.materials.tiledVertexMat, list.length);
+      im.frustumCulled = false;
       im.castShadow = false;
       im.receiveShadow = false;
-      for (let i = 0; i < list.length; i++) {
-        const p = list[i];
-        _vec3.set(p.x, p.y, p.z);
-        _euler.set(0, p.rotY, 0);
-        _quat.setFromEuler(_euler);
-        _scale.set(p.scale, p.scale, p.scale);
-        _mat4.compose(_vec3, _quat, _scale);
-        im.setMatrixAt(i, _mat4);
-
-        if (cfg.tintMode === 'team') {
-          _color.setHex(p.colorHex ?? 0x3b82f6);
-          im.setColorAt(i, _color);
-        } else if (cfg.tintMode === 'natural') {
-          const v = 0.9 + ((i * 37) % 10) * 0.01;
-          _color.setRGB(v, Math.min(1, v + 0.03), v);
-          im.setColorAt(i, _color);
-        }
+      im.count = 0;
+      im.visible = false;
+      if (kind === 'watchtower') {
+        _color.setHex(0xffffff);
+        for (let i = 0; i < list.length; i++) im.setColorAt(i, _color);
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
       }
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
       this.scene.add(im);
-      this.propMeshes.push(im);
-      totalProps += list.length;
+      this.landmark3dMeshes[kind] = im;
     }
 
+    const bbKinds: LandmarkKind[] = ['watchtower', 'tree', 'archway', 'shrine', 'base'];
+    for (let bi = 0; bi < bbKinds.length; bi++) {
+      const kind = bbKinds[bi];
+      const list = this.landmarksByKind[kind];
+      if (list.length === 0) continue;
+      const im = new THREE.InstancedMesh(this.landmarkAssets.billboardGeo, this.materials.billboardMats[kind], list.length);
+      im.frustumCulled = false;
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.count = 0;
+      im.visible = false;
+      if (kind === 'base' || kind === 'watchtower') {
+        _color.setHex(0xffffff);
+        for (let i = 0; i < list.length; i++) im.setColorAt(i, _color);
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      }
+      this.scene.add(im);
+      this.billboardMeshes[kind] = im;
+    }
+
+    // Single InstancedMesh for all fake baked ground shadows (static props, NPCs, bots & player)
+    const maxShadows = this.world.staticShadows.length + 24;
+    this.shadowDecalCapacity = maxShadows;
+    this.shadowDecalMesh = new THREE.InstancedMesh(
+      this.landmarkAssets.shadowDecalGeo,
+      this.materials.shadowDecalMat,
+      maxShadows,
+    );
+    this.shadowDecalMesh.frustumCulled = false;
+    this.shadowDecalMesh.castShadow = false;
+    this.shadowDecalMesh.receiveShadow = false;
+    this.shadowDecalMesh.count = 0;
+    this.shadowDecalMesh.visible = false;
+    this.scene.add(this.shadowDecalMesh);
+
     this.renderStatsSnapshot.islandMeshes = meshCount;
-    this.renderStatsSnapshot.propBatches = this.propMeshes.length;
-    this.renderStatsSnapshot.propInstances = totalProps;
   }
 
   private rebuildVoxelMeshes() {
@@ -2243,9 +2289,9 @@ export class BedWarsEngine {
     this.pJumpBuffer = Math.max(0, this.pJumpBuffer - dt);
     this.pTrauma = Math.max(0, this.pTrauma - dt * 2.2);
 
-    // Heal pool regen at home base (44x44 base island)
+    // Heal pool regen at home base (26x26 base island)
     const myCfg = TEAM_CONFIGS[PLAYER_TEAM];
-    if (this.teams[PLAYER_TEAM].upgrades.healPool > 0 && Math.hypot(this.px - myCfg.islandCenter.x, this.pz - myCfg.islandCenter.z) < 22) {
+    if (this.teams[PLAYER_TEAM].upgrades.healPool > 0 && Math.hypot(this.px - myCfg.islandCenter.x, this.pz - myCfg.islandCenter.z) < BASE_HALF) {
       this.pHealTimer += dt;
       if (this.pHealTimer >= 1.8 && this.pHp < this.pMaxHp) {
         this.pHealTimer = 0;
@@ -2532,9 +2578,9 @@ export class BedWarsEngine {
       bot.buyCooldown -= dt;
       bot.swingAnim = Math.max(0, bot.swingAnim - dt * 5);
 
-      // Heal pool regen at home (44x44 base island)
+      // Heal pool regen at home (26x26 base island)
       const home = TEAM_CONFIGS[bot.team];
-      if (this.teams[bot.team].upgrades.healPool > 0 && Math.hypot(bot.x - home.islandCenter.x, bot.z - home.islandCenter.z) < 22) {
+      if (this.teams[bot.team].upgrades.healPool > 0 && Math.hypot(bot.x - home.islandCenter.x, bot.z - home.islandCenter.z) < BASE_HALF) {
         bot.hp = Math.min(bot.maxHp, bot.hp + dt * 0.6);
       }
 
@@ -2788,19 +2834,6 @@ export class BedWarsEngine {
         for (let mIdx = 0; mIdx < bot.rig.hitFlashMats.length; mIdx++) {
           bot.rig.hitFlashMats[mIdx].emissive.setHex(0x000000);
         }
-      }
-
-      // Distance-cull nameplate, HP bar & contact shadow disc beyond 28m to cut draw calls
-      const distSqToCam = (bot.x - this.px) * (bot.x - this.px) + (bot.z - this.pz) * (bot.z - this.pz);
-      const showOverhead = distSqToCam < 784;
-      bot.rig.hpBarGroup.visible = showOverhead;
-      bot.rig.nameSprite.visible = showOverhead;
-      bot.rig.shadowDisc.visible = showOverhead;
-      if (showOverhead) {
-        const ratio = Math.max(0.01, bot.hp / bot.maxHp);
-        bot.rig.hpBarFill.scale.x = ratio;
-        bot.rig.hpBarFill.position.x = -(1 - ratio) * 0.45;
-        bot.rig.hpBarGroup.lookAt(this.camera.position);
       }
 
       if (bot.lastArmor !== bot.inv.armor || bot.lastSword !== bot.inv.sword) {
@@ -3070,24 +3103,205 @@ export class BedWarsEngine {
     _frustum.setFromProjectionMatrix(_projScreenMat);
 
     const camPos = this.camera.position;
+    const camX = camPos.x;
+    const camZ = camPos.z;
     const runOcclusion = this.occlusionFrame % OCCLUSION_CHECK_INTERVAL === 0;
     this.occlusionFrame++;
 
     let visibleIslands = 0;
     let frustumCulled = 0;
 
-    // 1. Merged Island Slab Groups: fast frustum culling (9 islands total)
+    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >130u culled)
+    this.baseSilhouetted.red = false;
+    this.baseSilhouetted.blue = false;
+    this.baseSilhouetted.yellow = false;
+    this.baseSilhouetted.green = false;
+
+    // 1. Merged Island Slab Groups: frustum + distance (>130u cull) + far base silhouette swap (78..130u)
     for (let i = 0; i < this.islandGroups.length; i++) {
+      const isl = this.world.islandColliders[i];
+      const dx = isl.cx - camX;
+      const dz = isl.cz - camZ;
+      const distSq = dx * dx + dz * dz;
+      const radius = isl.kind === 'center' ? 22 : isl.kind === 'base' ? 13 : 5;
+      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 130 + radius;
+
+      if (distSq > maxEdgeDist * maxEdgeDist) {
+        this.islandGroups[i].visible = false;
+        if (isl.team) this.baseSilhouetted[isl.team] = true;
+        frustumCulled++;
+        continue;
+      }
+
+      if (isl.kind === 'base' && isl.team && distSq >= 6084) {
+        // 78..130u: hide full 3D base island & let 2-triangle base billboard represent it (if <= 120u)
+        this.islandGroups[i].visible = false;
+        this.baseSilhouetted[isl.team] = true;
+        continue;
+      }
+
       const vis = _frustum.intersectsBox(this.islandBoxes[i]);
       this.islandGroups[i].visible = vis;
       if (vis) visibleIslands++;
       else frustumCulled++;
     }
 
-    // 2. NPCs (frustum + distance cull + occlusion)
+    // 2. Landmark Near-3D (<28u) <-> 2-Triangle Billboard (28-120u) <-> Culled (>130u)
+    let near3dCount = 0;
+    let billboardCount = 0;
+    let culledLandmarkCount = 0;
+
+    const propKinds: Array<Exclude<LandmarkKind, 'base'>> = ['watchtower', 'tree', 'archway', 'shrine'];
+    for (let ki = 0; ki < propKinds.length; ki++) {
+      const kind = propKinds[ki];
+      const list = this.landmarksByKind[kind];
+      const nearMesh = this.landmark3dMeshes[kind];
+      const bbMesh = this.billboardMeshes[kind];
+      let nCount = 0;
+      let bCount = 0;
+
+      for (let i = 0; i < list.length; i++) {
+        const lm = list[i];
+        const dx = camX - lm.x;
+        const dz = camZ - lm.z;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq > 16900) {
+          // Beyond 130 units: cull completely
+          culledLandmarkCount++;
+          continue;
+        }
+
+        // Skip individual sub-landmarks on distant bases that are already rendered as a single base silhouette
+        if (Math.abs(lm.x) > 48 || Math.abs(lm.z) > 48) {
+          let tid: TeamId;
+          if (lm.x > 48) tid = 'red';
+          else if (lm.x < -48) tid = 'blue';
+          else if (lm.z < -48) tid = 'yellow';
+          else tid = 'green';
+          if (this.baseSilhouetted[tid]) {
+            culledLandmarkCount++;
+            continue;
+          }
+        }
+
+        if (distSq < 784) {
+          // Near (<28 units): show detailed 3D merged mesh
+          if (nearMesh) {
+            _sphere.center.set(lm.x, lm.y + lm.bbH * 0.45, lm.z);
+            _sphere.radius = Math.max(lm.bbW, lm.bbH) * 0.65;
+            if (_frustum.intersectsSphere(_sphere)) {
+              _vec3.set(lm.x, lm.y, lm.z);
+              _euler.set(0, lm.rotY, 0);
+              _quat.setFromEuler(_euler);
+              _scale.set(lm.scale, lm.scale, lm.scale);
+              _mat4.compose(_vec3, _quat, _scale);
+              nearMesh.setMatrixAt(nCount, _mat4);
+              if (kind === 'watchtower') {
+                _color.setHex(lm.colorHex ?? 0xfacc15);
+                nearMesh.setColorAt(nCount, _color);
+              }
+              nCount++;
+              near3dCount++;
+            } else {
+              frustumCulled++;
+            }
+          }
+        } else if (distSq <= 14400) {
+          // Far (28..120 units): show 2-triangle PlaneGeometry billboard facing camera around Y
+          if (bbMesh) {
+            _sphere.center.set(lm.x, lm.y + lm.bbH * 0.5, lm.z);
+            _sphere.radius = Math.max(lm.bbW, lm.bbH) * 0.6;
+            if (_frustum.intersectsSphere(_sphere)) {
+              const yaw = Math.atan2(dx, dz);
+              _vec3.set(lm.x, lm.y, lm.z);
+              _euler.set(0, yaw, 0);
+              _quat.setFromEuler(_euler);
+              _scale.set(lm.bbW, lm.bbH, 1);
+              _mat4.compose(_vec3, _quat, _scale);
+              bbMesh.setMatrixAt(bCount, _mat4);
+              if (kind === 'watchtower') {
+                _color.setHex(0xffffff);
+                bbMesh.setColorAt(bCount, _color);
+              }
+              bCount++;
+              billboardCount++;
+            } else {
+              frustumCulled++;
+            }
+          }
+        }
+      }
+
+      if (nearMesh) {
+        nearMesh.count = nCount;
+        nearMesh.visible = nCount > 0;
+        if (nCount > 0) {
+          nearMesh.instanceMatrix.needsUpdate = true;
+          if (nearMesh.instanceColor) nearMesh.instanceColor.needsUpdate = true;
+        }
+      }
+      if (bbMesh) {
+        bbMesh.count = bCount;
+        bbMesh.visible = bCount > 0;
+        if (bCount > 0) {
+          bbMesh.instanceMatrix.needsUpdate = true;
+          if (bbMesh.instanceColor) bbMesh.instanceColor.needsUpdate = true;
+        }
+      }
+    }
+
+    // Distant base silhouettes (2-triangle billboard for bases 78..120u across the void; >130u culled)
+    const baseBbMesh = this.billboardMeshes.base;
+    if (baseBbMesh) {
+      const baseList = this.landmarksByKind.base;
+      let baseCount = 0;
+      for (let i = 0; i < baseList.length; i++) {
+        const lm = baseList[i];
+        const dx = camX - lm.x;
+        const dz = camZ - lm.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 16900) {
+          culledLandmarkCount++;
+          continue;
+        }
+        if (distSq >= 6084 && distSq <= 14400) {
+          const drawY = lm.y - lm.bbH * 0.29 + 1.0;
+          _sphere.center.set(lm.x, drawY + lm.bbH * 0.5, lm.z);
+          _sphere.radius = lm.bbW * 0.6;
+          if (_frustum.intersectsSphere(_sphere)) {
+            const yaw = Math.atan2(dx, dz);
+            _vec3.set(lm.x, drawY, lm.z);
+            _euler.set(0, yaw, 0);
+            _quat.setFromEuler(_euler);
+            _scale.set(lm.bbW, lm.bbH, 1);
+            _mat4.compose(_vec3, _quat, _scale);
+            baseBbMesh.setMatrixAt(baseCount, _mat4);
+            _color.setHex(0xffffff);
+            baseBbMesh.setColorAt(baseCount, _color);
+            baseCount++;
+            billboardCount++;
+          } else {
+            frustumCulled++;
+          }
+        }
+      }
+      baseBbMesh.count = baseCount;
+      baseBbMesh.visible = baseCount > 0;
+      if (baseCount > 0) {
+        baseBbMesh.instanceMatrix.needsUpdate = true;
+        if (baseBbMesh.instanceColor) baseBbMesh.instanceColor.needsUpdate = true;
+      }
+    }
+
+    // 3. NPCs (frustum + distance cull + hide when distant base is silhouetted)
     for (let i = 0; i < this.npcGroups.length; i++) {
       const npc = this.npcGroups[i];
-      if (!_frustum.intersectsSphere(npc.sphere) || npc.sphere.center.distanceToSquared(camPos) > 40000) {
+      if (
+        this.baseSilhouetted[npc.team] ||
+        !_frustum.intersectsSphere(npc.sphere) ||
+        npc.sphere.center.distanceToSquared(camPos) > 6400
+      ) {
         npc.group.visible = false;
         frustumCulled++;
         continue;
@@ -3098,17 +3312,17 @@ export class BedWarsEngine {
       npc.group.visible = !npc.occluded;
     }
 
-    // 4. Team beds (frustum + far-range cull + occlusion)
+    // 4. Team beds (frustum + far-range cull + hide when distant base is silhouetted)
     for (let ti = 0; ti < TEAM_ORDER.length; ti++) {
       const tid = TEAM_ORDER[ti];
       const bed = this.bedMeshes.get(tid);
       if (!bed) continue;
-      if (!this.teams[tid].bedAlive) {
+      if (!this.teams[tid].bedAlive || this.baseSilhouetted[tid]) {
         bed.visible = false;
         continue;
       }
       _sphere.set(bed.position, 1.4);
-      if (!_frustum.intersectsSphere(_sphere) || _sphere.center.distanceToSquared(camPos) > 122500) {
+      if (!_frustum.intersectsSphere(_sphere) || _sphere.center.distanceToSquared(camPos) > 6400) {
         bed.visible = false;
         frustumCulled++;
         continue;
@@ -3119,11 +3333,20 @@ export class BedWarsEngine {
       bed.visible = !this.bedOccluded.get(tid);
     }
 
-    // 5. Alive bots (frustum + occlusion visibility cull without touching AI/physics)
+    // 5. Alive bots (frustum + >130u cull + occlusion + 1-mesh LOD >=10m)
+    const isPlaying = this.phase === 'playing';
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
       if (!bot.alive) {
         bot.rig.root.visible = false;
+        continue;
+      }
+      const bdx = bot.x - camX;
+      const bdz = bot.z - camZ;
+      const bDistSq = bdx * bdx + bdz * bdz;
+      if (bDistSq > 16900) {
+        bot.rig.root.visible = false;
+        frustumCulled++;
         continue;
       }
       _sphere.center.set(bot.x, bot.y + 1.0, bot.z);
@@ -3136,10 +3359,85 @@ export class BedWarsEngine {
       if (runOcclusion) {
         bot.occluded = this.isSphereOccluded(_sphere.center, 1.1, -1);
       }
-      bot.rig.root.visible = !bot.occluded;
+      const vis = !bot.occluded;
+      bot.rig.root.visible = vis;
+      if (vis) {
+        const articulated = bDistSq < 64; // <8m full animated limbs; >=8m complete 1-draw-call trooper LOD
+        bot.rig.bodyGroup.visible = articulated;
+        bot.rig.lodMesh.visible = !articulated;
+        if (articulated) {
+          bot.rig.armorOverlay.visible = bot.inv.armor !== 'leather';
+        }
+        const showOverhead = isPlaying && bot.team !== PLAYER_TEAM && bDistSq < 196;
+        bot.rig.nameSprite.visible = showOverhead;
+        bot.rig.hpBarGroup.visible = isPlaying && bDistSq < 196 && bot.hp < bot.maxHp;
+        if (bot.rig.hpBarGroup.visible) {
+          const ratio = Math.max(0.01, bot.hp / bot.maxHp);
+          bot.rig.hpBarFill.scale.x = ratio;
+          bot.rig.hpBarFill.position.x = -(1 - ratio) * 0.45;
+          bot.rig.hpBarGroup.lookAt(camPos);
+        }
+      }
+    }
+
+    // 6. Fake baked ground shadow decals (1 batched InstancedMesh for static props, near bots & player)
+    let shCount = 0;
+    if (this.shadowDecalMesh) {
+      _quat.identity();
+      const staticShadows = this.world.staticShadows;
+      for (let i = 0; i < staticShadows.length && shCount < this.shadowDecalCapacity; i++) {
+        const sh = staticShadows[i];
+        const dx = sh.x - camX;
+        const dz = sh.z - camZ;
+        if (dx * dx + dz * dz > 3025) continue; // < 55u
+        _sphere.center.set(sh.x, sh.y, sh.z);
+        _sphere.radius = sh.sx * 0.6;
+        if (!_frustum.intersectsSphere(_sphere)) continue;
+        _vec3.set(sh.x, sh.y, sh.z);
+        _scale.set(sh.sx, 1, sh.sz);
+        _mat4.compose(_vec3, _quat, _scale);
+        this.shadowDecalMesh.setMatrixAt(shCount++, _mat4);
+      }
+
+      // Near alive bots contact shadows
+      for (let i = 0; i < this.bots.length && shCount < this.shadowDecalCapacity; i++) {
+        const bot = this.bots[i];
+        if (!bot.alive || !bot.rig.root.visible) continue;
+        const dx = bot.x - camX;
+        const dz = bot.z - camZ;
+        if (dx * dx + dz * dz > 1024) continue;
+        const gTop = this.world.groundTopAt(bot.x, bot.z, bot.y + 0.5);
+        if (gTop !== null && bot.y - gTop < 4.5) {
+          const s = Math.max(0.45, 1.35 - Math.max(0, bot.y - gTop) * 0.18);
+          _vec3.set(bot.x, gTop + 0.025, bot.z);
+          _scale.set(s, 1, s);
+          _mat4.compose(_vec3, _quat, _scale);
+          this.shadowDecalMesh.setMatrixAt(shCount++, _mat4);
+        }
+      }
+
+      // Player grounded shadow decal under feet
+      if (this.phase === 'playing' && this.pAlive && shCount < this.shadowDecalCapacity) {
+        const pgTop = this.world.groundTopAt(this.px, this.pz, this.py + 0.5);
+        if (pgTop !== null && this.py - pgTop < 5.0) {
+          const s = Math.max(0.55, 1.5 - Math.max(0, this.py - pgTop) * 0.16);
+          _vec3.set(this.px, pgTop + 0.028, this.pz);
+          _scale.set(s, 1, s);
+          _mat4.compose(_vec3, _quat, _scale);
+          this.shadowDecalMesh.setMatrixAt(shCount++, _mat4);
+        }
+      }
+
+      this.shadowDecalMesh.count = shCount;
+      this.shadowDecalMesh.visible = shCount > 0;
+      if (shCount > 0) this.shadowDecalMesh.instanceMatrix.needsUpdate = true;
     }
 
     this.renderStatsSnapshot.visibleIslands = visibleIslands;
+    this.renderStatsSnapshot.near3dLandmarks = near3dCount;
+    this.renderStatsSnapshot.billboardLandmarks = billboardCount;
+    this.renderStatsSnapshot.culledLandmarks = culledLandmarkCount;
+    this.renderStatsSnapshot.shadowDecals = shCount;
     this.renderStatsSnapshot.frustumCulledObjects = frustumCulled;
   }
 
@@ -3156,39 +3454,52 @@ export class BedWarsEngine {
     for (let i = 0; i < this.cloudData.length; i++) {
       const c = this.cloudData[i];
       c.x += dt * c.speed;
-      if (c.x > 180) c.x = -180;
+      if (c.x > 125) c.x = -125;
     }
     this.updateCloudMatrices();
 
+    const camX = this.camera.position.x;
+    const camZ = this.camera.position.z;
     for (let i = 0; i < this.crystalPlacements.length; i++) {
       const cp = this.crystalPlacements[i];
-      _vec3.set(cp.x, cp.baseY + Math.sin(nowSec * 2.1 + cp.phase) * 0.24, cp.z);
-      _euler.set(0, nowSec * 1.35 + cp.phase, 0);
-      _quat.setFromEuler(_euler);
-      _scale.set(cp.scale, cp.scale, cp.scale);
+      const dx = cp.x - camX;
+      const dz = cp.z - camZ;
+      const distSq = dx * dx + dz * dz;
+      // Hide crystal beyond 130u, or when its 28-120u shrine billboard already shows the crystal
+      const hideCrystal = distSq > 16900 || (cp.isShrine && distSq >= 784);
+      if (hideCrystal) {
+        _vec3.set(cp.x, -999, cp.z);
+        _quat.identity();
+        _scale.set(0, 0, 0);
+      } else {
+        _vec3.set(cp.x, cp.baseY + Math.sin(nowSec * 2.1 + cp.phase) * 0.24, cp.z);
+        _euler.set(0, nowSec * 1.35 + cp.phase, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(cp.scale, cp.scale, cp.scale);
+      }
       _mat4.compose(_vec3, _quat, _scale);
       this.crystalMesh.setMatrixAt(i, _mat4);
     }
     this.crystalMesh.instanceMatrix.needsUpdate = true;
 
-    // Distance-cull NPC floating label sprites beyond 28m
+    // Distance-cull NPC floating label sprites beyond 14m
     for (let i = 0; i < this.npcLabels.length; i++) {
       const lbl = this.npcLabels[i];
       const p = lbl.parent;
       if (p) {
-        const dx = p.position.x - this.camera.position.x;
-        const dz = p.position.z - this.camera.position.z;
-        lbl.visible = dx * dx + dz * dz < 784;
+        const dx = p.position.x - camX;
+        const dz = p.position.z - camZ;
+        lbl.visible = dx * dx + dz * dz < 196;
       }
     }
 
     if (this.phase === 'title') {
-      // Smooth wide orbital camera flyover showing the 72x72 Center island & 4x 44x44 base islands
+      // Smooth orbital flyover showing the 44x44 Center island & 4x 26x26 base islands @ 68 distance
       this.titleAngle += dt * 0.1;
-      const r = 152;
-      const camX = Math.sin(this.titleAngle) * r;
-      const camZ = Math.cos(this.titleAngle) * r;
-      this.camera.position.set(camX, 62 + Math.sin(this.titleAngle * 1.5) * 5, camZ);
+      const r = 88;
+      const tCamX = Math.sin(this.titleAngle) * r;
+      const tCamZ = Math.cos(this.titleAngle) * r;
+      this.camera.position.set(tCamX, 34 + Math.sin(this.titleAngle * 1.5) * 4, tCamZ);
       this.camera.lookAt(0, 2, 0);
     } else if (this.phase === 'playing') {
       if (this.pHitstop > 0) {
@@ -3239,7 +3550,7 @@ export class BedWarsEngine {
     } else if (this.phase === 'gameover') {
       this.updateParticles(dt);
       this.titleAngle += dt * 0.18;
-      this.camera.position.set(Math.sin(this.titleAngle) * 135, 48, Math.cos(this.titleAngle) * 135);
+      this.camera.position.set(Math.sin(this.titleAngle) * 82, 30, Math.cos(this.titleAngle) * 82);
       this.camera.lookAt(0, 2, 0);
     }
 
@@ -3332,7 +3643,7 @@ export class BedWarsEngine {
     this.disposeIslands();
     this.scene.remove(this.crystalMesh);
     this.crystalMesh.dispose();
-    this.propAssets.dispose();
+    this.landmarkAssets.dispose();
     this.placedBlocksMesh.dispose();
     for (const m of Object.values(this.pickupMeshes)) m.dispose();
     this.cloudMesh.dispose();

@@ -190,11 +190,11 @@ export const TEAM_ORDER: TeamId[] = ['red', 'blue', 'yellow', 'green'];
 
 export const PLAYER_TEAM: TeamId = 'blue';
 
-export const ISLAND_DIST = 120;
-export const CENTER_HALF = 36; // 72x72 center island
-export const CENTER_DAIS_HALF = 12; // 24x24 central dais
-export const BASE_HALF = 22; // 44x44 surrounding base islands
-export const DIAMOND_HALF = 7; // 14x14 diamond islands
+export const ISLAND_DIST = 68;
+export const CENTER_HALF = 22; // 44x44 center island
+export const CENTER_DAIS_HALF = 8; // 16x16 central dais
+export const BASE_HALF = 13; // 26x26 surrounding base islands
+export const DIAMOND_HALF = 5; // 10x10 diamond islands
 
 export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
   // Blue (Player team) on West (-X) island facing Center (+X)
@@ -210,10 +210,10 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: -ISLAND_DIST, z: 0 },
     spawnPos: { x: -ISLAND_DIST - 2, y: 1.01, z: 0 },
     spawnYaw: -Math.PI / 2, // facing East (+X) toward Center
-    bedPos: { x: -ISLAND_DIST + 8, y: 1, z: 0, dx: -1, dz: 0 },
-    forgePos: { x: -ISLAND_DIST - 14, y: 1, z: 0 },
-    shopNpcPos: { x: -ISLAND_DIST - 3, y: 1, z: 12, yaw: Math.PI },
-    upgradeNpcPos: { x: -ISLAND_DIST - 3, y: 1, z: -12, yaw: 0 },
+    bedPos: { x: -ISLAND_DIST + 5, y: 1, z: 0, dx: -1, dz: 0 },
+    forgePos: { x: -ISLAND_DIST - 8, y: 1, z: 0 },
+    shopNpcPos: { x: -ISLAND_DIST - 2, y: 1, z: 7, yaw: Math.PI },
+    upgradeNpcPos: { x: -ISLAND_DIST - 2, y: 1, z: -7, yaw: 0 },
     bridgeDir: { x: 1, z: 0 },
   },
   // Red on East (+X) island facing Center (-X)
@@ -229,10 +229,10 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: ISLAND_DIST, z: 0 },
     spawnPos: { x: ISLAND_DIST + 2, y: 1.01, z: 0 },
     spawnYaw: Math.PI / 2, // facing West (-X) toward Center
-    bedPos: { x: ISLAND_DIST - 8, y: 1, z: 0, dx: 1, dz: 0 },
-    forgePos: { x: ISLAND_DIST + 14, y: 1, z: 0 },
-    shopNpcPos: { x: ISLAND_DIST + 3, y: 1, z: -12, yaw: 0 },
-    upgradeNpcPos: { x: ISLAND_DIST + 3, y: 1, z: 12, yaw: Math.PI },
+    bedPos: { x: ISLAND_DIST - 5, y: 1, z: 0, dx: 1, dz: 0 },
+    forgePos: { x: ISLAND_DIST + 8, y: 1, z: 0 },
+    shopNpcPos: { x: ISLAND_DIST + 2, y: 1, z: -7, yaw: 0 },
+    upgradeNpcPos: { x: ISLAND_DIST + 2, y: 1, z: 7, yaw: Math.PI },
     bridgeDir: { x: -1, z: 0 },
   },
   // Yellow on North (-Z) island facing Center (+Z)
@@ -248,10 +248,10 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: 0, z: -ISLAND_DIST },
     spawnPos: { x: 0, y: 1.01, z: -ISLAND_DIST - 2 },
     spawnYaw: Math.PI, // facing South (+Z) toward Center
-    bedPos: { x: 0, y: 1, z: -ISLAND_DIST + 8, dx: 0, dz: -1 },
-    forgePos: { x: 0, y: 1, z: -ISLAND_DIST - 14 },
-    shopNpcPos: { x: -12, y: 1, z: -ISLAND_DIST - 3, yaw: -Math.PI / 2 },
-    upgradeNpcPos: { x: 12, y: 1, z: -ISLAND_DIST - 3, yaw: Math.PI / 2 },
+    bedPos: { x: 0, y: 1, z: -ISLAND_DIST + 5, dx: 0, dz: -1 },
+    forgePos: { x: 0, y: 1, z: -ISLAND_DIST - 8 },
+    shopNpcPos: { x: -7, y: 1, z: -ISLAND_DIST - 2, yaw: -Math.PI / 2 },
+    upgradeNpcPos: { x: 7, y: 1, z: -ISLAND_DIST - 2, yaw: Math.PI / 2 },
     bridgeDir: { x: 0, z: 1 },
   },
   // Green on South (+Z) island facing Center (-Z)
@@ -267,26 +267,26 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: 0, z: ISLAND_DIST },
     spawnPos: { x: 0, y: 1.01, z: ISLAND_DIST + 2 },
     spawnYaw: 0, // facing North (-Z) toward Center
-    bedPos: { x: 0, y: 1, z: ISLAND_DIST - 8, dx: 0, dz: 1 },
-    forgePos: { x: 0, y: 1, z: ISLAND_DIST + 14 },
-    shopNpcPos: { x: 12, y: 1, z: ISLAND_DIST + 3, yaw: Math.PI / 2 },
-    upgradeNpcPos: { x: -12, y: 1, z: ISLAND_DIST + 3, yaw: -Math.PI / 2 },
+    bedPos: { x: 0, y: 1, z: ISLAND_DIST - 5, dx: 0, dz: 1 },
+    forgePos: { x: 0, y: 1, z: ISLAND_DIST + 8 },
+    shopNpcPos: { x: 7, y: 1, z: ISLAND_DIST + 2, yaw: Math.PI / 2 },
+    upgradeNpcPos: { x: -7, y: 1, z: ISLAND_DIST + 2, yaw: -Math.PI / 2 },
     bridgeDir: { x: 0, z: -1 },
   },
 };
 
 export const DIAMOND_ISLANDS = [
-  { x: 74, z: 74 },
-  { x: -74, z: 74 },
-  { x: 74, z: -74 },
-  { x: -74, z: -74 },
+  { x: 42, z: 42 },
+  { x: -42, z: 42 },
+  { x: 42, z: -42 },
+  { x: -42, z: -42 },
 ];
 
 export const EMERALD_GENERATORS = [
-  { x: 16.5, y: 1, z: 0.5 },
-  { x: -15.5, y: 1, z: 0.5 },
-  { x: 0.5, y: 1, z: 16.5 },
-  { x: 0.5, y: 1, z: -15.5 },
+  { x: 11.5, y: 1, z: 0.5 },
+  { x: -10.5, y: 1, z: 0.5 },
+  { x: 0.5, y: 1, z: 11.5 },
+  { x: 0.5, y: 1, z: -10.5 },
 ];
 
 export const BLOCK_BREAK_TIME: Record<BlockType, number> = {

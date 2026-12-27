@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialBank } from './textures';
 import { ArmorTier, BlockType, ResourceType, SwordTier, TEAM_CONFIGS, TeamId } from './types';
-import { IslandColliderGroup, TerrainSlab } from './world';
+import { ArenaProp, IslandColliderGroup, PropKind } from './world';
 
 export function enableFrustumCulling(root: THREE.Object3D) {
   root.traverse((obj) => {
@@ -95,18 +95,59 @@ function makeTopSlabGeometry(sx: number, sy: number, sz: number, cx: number, cy:
   return geo;
 }
 
+function buildMinorPropTemplateParts(kind: PropKind, teamColorHex: number): THREE.BufferGeometry[] {
+  if (kind === 'rock') {
+    return [
+      makeColoredWorldBoxGeometry(1.5, 0.85, 1.3, 0, 0.425, 0, 0x768292, 0.95),
+      makeColoredWorldBoxGeometry(0.85, 1.15, 0.85, 0.35, 0.575, 0.18, 0x636f80, 0.95),
+      makeColoredWorldBoxGeometry(0.95, 0.55, 0.85, -0.5, 0.275, -0.35, 0x8592a2, 0.96),
+      makeColoredWorldBoxGeometry(1.1, 0.16, 0.9, -0.05, 0.92, 0.02, 0x4c9e3f, 1.02),
+    ];
+  }
+  if (kind === 'chest') {
+    return [
+      makeColoredWorldBoxGeometry(1.12, 0.72, 0.82, 0, 0.36, 0, 0xa8763c, 1.0),
+      makeColoredWorldBoxGeometry(1.16, 0.18, 0.86, 0, 0.68, 0, 0x384254, 0.95),
+      makeColoredWorldBoxGeometry(1.06, 0.2, 0.76, 0, 0.82, 0, 0xb88446, 1.02),
+      makeColoredWorldBoxGeometry(0.24, 0.26, 0.12, 0, 0.64, 0.43, 0xf2c15a, 1.05),
+    ];
+  }
+  if (kind === 'banner') {
+    return [
+      makeColoredWorldBoxGeometry(0.18, 3.6, 0.18, 0, 1.8, 0, 0x9a754c, 1.0),
+      makeColoredWorldBoxGeometry(1.15, 0.14, 0.16, 0, 3.42, 0.08, 0xf2c15a, 1.04),
+      makeColoredWorldBoxGeometry(0.28, 0.28, 0.28, 0, 3.74, 0, 0xf7cf47, 1.06),
+      makeColoredWorldBoxGeometry(0.92, 1.75, 0.12, 0, 2.48, 0.16, teamColorHex, 1.0),
+    ];
+  }
+  // moss
+  return [
+    makeColoredWorldBoxGeometry(1.6, 0.06, 1.3, 0, 0.03, 0, 0x459438, 1.0),
+    makeColoredWorldBoxGeometry(0.9, 0.08, 0.8, 0.22, 0.04, -0.14, 0x5eb84b, 1.03),
+  ];
+}
+
 /**
  * Builds each island from just 2 draw calls (1 cached tiled top slab + 1 merged BufferGeometry of all stepped undersides,
- * temple pavilion, stairs, generator shrines, ruined arches, parapets, bunkers, shop stalls, forge pits & watchtowers),
+ * temple pavilion, stairs, forge pits, bunkers, shop stalls, rim parapets & minor static props),
  * plus 1 global merged beacon/lantern Mesh across the whole arena.
  */
 export function buildArenaIslandMeshes(
   colliders: IslandColliderGroup[],
+  minorProps: ArenaProp[],
   materials: MaterialBank,
 ): { groups: THREE.Group[]; beaconMesh: THREE.Mesh | null; disposables: THREE.BufferGeometry[] } {
   const groups: THREE.Group[] = [];
   const disposables: THREE.BufferGeometry[] = [];
   const globalBeaconParts: THREE.BufferGeometry[] = [];
+
+  const propsByIsland: ArenaProp[][] = colliders.map(() => []);
+  for (let i = 0; i < minorProps.length; i++) {
+    const p = minorProps[i];
+    if (p.islandIdx >= 0 && p.islandIdx < propsByIsland.length) {
+      propsByIsland[p.islandIdx].push(p);
+    }
+  }
 
   for (let ii = 0; ii < colliders.length; ii++) {
     const isl = colliders[ii];
@@ -117,12 +158,15 @@ export function buildArenaIslandMeshes(
 
     for (let si = 0; si < isl.slabs.length; si++) {
       const sl = isl.slabs[si];
+      // Skip collision-only bounds (their 3D/Billboard visuals come from landmark LODs)
+      if (sl.role === 'collider') continue;
+
       const sx = sl.maxX - sl.minX;
       const syRaw = sl.maxY - sl.minY;
       const sz = sl.maxZ - sl.minZ;
       if (sx <= 0 || syRaw <= 0 || sz <= 0) continue;
 
-      if (sl.role === 'top') {
+      if (sl.role === 'top' && isl.kind !== 'diamond') {
         const texKey = sl.type === 'grass' ? 'grass_top' : sl.type;
         const topMat = materials.makeTiledMaterial(texKey, sx, sz);
         const topGeo = makeTopSlabGeometry(
@@ -168,6 +212,22 @@ export function buildArenaIslandMeshes(
       bodyParts.push(makeColoredWorldBoxGeometry(sx, sy, sz, cx, cy, cz, colorHex, shadeMult));
     }
 
+    // Stamp minor static props (rocks, chests, banners, moss) directly into island geometry (zero extra draw calls)
+    const islProps = propsByIsland[ii];
+    for (let pi = 0; pi < islProps.length; pi++) {
+      const p = islProps[pi];
+      _p.set(p.x, p.y, p.z);
+      _e.set(0, p.rotY, 0, 'XYZ');
+      _q.setFromEuler(_e);
+      _s.set(p.scale, p.scale, p.scale);
+      _m.compose(_p, _q, _s);
+      const parts = buildMinorPropTemplateParts(p.kind, p.colorHex ?? 0x3b82f6);
+      for (let j = 0; j < parts.length; j++) {
+        parts[j].applyMatrix4(_m);
+        bodyParts.push(parts[j]);
+      }
+    }
+
     if (bodyParts.length > 0) {
       const merged = bodyParts.length === 1 ? bodyParts[0] : mergeGeometries(bodyParts, false);
       if (bodyParts.length > 1) {
@@ -204,22 +264,35 @@ export function buildArenaIslandMeshes(
   return { groups, beaconMesh, disposables };
 }
 
-export interface ArenaPropAssets {
-  treeGeo: THREE.BufferGeometry;
-  rockGeo: THREE.BufferGeometry;
-  chestGeo: THREE.BufferGeometry;
-  bannerGeo: THREE.BufferGeometry;
-  mossGeo: THREE.BufferGeometry;
+export interface ArenaLandmarkAssets {
+  watchtower3dGeo: THREE.BufferGeometry;
+  tree3dGeo: THREE.BufferGeometry;
+  archway3dGeo: THREE.BufferGeometry;
+  shrine3dGeo: THREE.BufferGeometry;
+  billboardGeo: THREE.PlaneGeometry;
+  shadowDecalGeo: THREE.PlaneGeometry;
   crystalGeo: THREE.BufferGeometry;
   crystalMat: THREE.MeshBasicMaterial;
   dispose: () => void;
 }
 
 /**
- * Builds composite low-poly geometries for InstancedMesh prop batching (all with bottom-center pivots at y=0).
+ * Builds Near-3D merged landmark geometries + 1 shared 2-triangle PlaneGeometry billboard + shadow decal quad.
  */
-export function buildArenaPropAssets(): ArenaPropAssets {
-  // 1. Stylized Blocky Tree (trunk + root flare + 3 stacked canopy tiers, tiled 16x16 pixel UVs)
+export function buildArenaLandmarkAssets(): ArenaLandmarkAssets {
+  // 1. Watchtower 3D (stepped deepslate plinth, stone/slate shaft, white team-tintable parapet band, gold cap, lantern frame)
+  const watchtowerParts = [
+    makeColoredWorldBoxGeometry(2.6, 0.75, 2.6, 0, 0.375, 0, 0x384254, 0.94),
+    makeColoredWorldBoxGeometry(1.9, 3.3, 1.9, 0, 2.4, 0, 0x4b576d, 0.98),
+    makeColoredWorldBoxGeometry(2.45, 0.6, 2.45, 0, 4.35, 0, 0xffffff, 1.0),
+    makeColoredWorldBoxGeometry(2.55, 0.4, 2.55, 0, 4.85, 0, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(0.9, 0.75, 0.9, 0, 5.425, 0, 0xffcb6b, 1.08),
+  ];
+  const watchtower3dGeo = mergeGeometries(watchtowerParts, false);
+  for (const g of watchtowerParts) g.dispose();
+  watchtower3dGeo.computeBoundingSphere();
+
+  // 2. Stylized Blocky Tree 3D (trunk + root flare + 3 stacked canopy tiers)
   const treeParts = [
     makeColoredWorldBoxGeometry(0.68, 2.5, 0.68, 0, 1.25, 0, 0x6a482c, 0.96),
     makeColoredWorldBoxGeometry(1.15, 0.35, 0.52, 0, 0.175, 0, 0x5c3c22, 0.95),
@@ -228,53 +301,46 @@ export function buildArenaPropAssets(): ArenaPropAssets {
     makeColoredWorldBoxGeometry(2.1, 1.1, 2.1, 0, 4.05, 0, 0x429b4a, 1.02),
     makeColoredWorldBoxGeometry(1.25, 0.85, 1.25, 0, 4.95, 0, 0x57b95c, 1.04),
   ];
-  const treeGeo = mergeGeometries(treeParts, false);
+  const tree3dGeo = mergeGeometries(treeParts, false);
   for (const g of treeParts) g.dispose();
-  treeGeo.computeBoundingSphere();
+  tree3dGeo.computeBoundingSphere();
 
-  // 2. Mossy Rock Cluster (3 faceted stone blocks + moss cap)
-  const rockParts = [
-    makeColoredWorldBoxGeometry(1.5, 0.85, 1.3, 0, 0.425, 0, 0x768292, 0.95),
-    makeColoredWorldBoxGeometry(0.85, 1.15, 0.85, 0.35, 0.575, 0.18, 0x636f80, 0.95),
-    makeColoredWorldBoxGeometry(0.95, 0.55, 0.85, -0.5, 0.275, -0.35, 0x8592a2, 0.96),
-    makeColoredWorldBoxGeometry(1.1, 0.16, 0.9, -0.05, 0.92, 0.02, 0x4c9e3f, 1.02),
+  // 3. Ruined Archway Monument 3D (open center [-2.6..2.6] matches world.ts colliders)
+  const archwayParts = [
+    makeColoredWorldBoxGeometry(1.8, 0.6, 1.8, -3.4, 0.3, 0, 0x384254, 0.95),
+    makeColoredWorldBoxGeometry(1.8, 0.6, 1.8, 3.4, 0.3, 0, 0x384254, 0.95),
+    makeColoredWorldBoxGeometry(1.4, 3.6, 1.4, -3.4, 2.4, 0, 0x7e8a9c, 0.98),
+    makeColoredWorldBoxGeometry(1.4, 3.4, 1.4, 3.4, 2.3, 0, 0x7e8a9c, 0.96),
+    makeColoredWorldBoxGeometry(3.4, 0.75, 1.5, -2.5, 4.55, 0, 0x647084, 1.0),
+    makeColoredWorldBoxGeometry(2.7, 0.7, 1.5, 2.7, 4.35, 0, 0x8490a0, 1.0),
+    makeColoredWorldBoxGeometry(1.4, 0.6, 1.6, -0.3, 4.95, 0, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(1.1, 0.2, 1.1, -3.3, 5.02, 0, 0x4c9e3f, 1.02),
+    makeColoredWorldBoxGeometry(1.0, 0.2, 1.0, 3.3, 4.8, 0, 0x4c9e3f, 1.02),
   ];
-  const rockGeo = mergeGeometries(rockParts, false);
-  for (const g of rockParts) g.dispose();
-  rockGeo.computeBoundingSphere();
+  const archway3dGeo = mergeGeometries(archwayParts, false);
+  for (const g of archwayParts) g.dispose();
+  archway3dGeo.computeBoundingSphere();
 
-  // 3. Upgrade / Team Chest (oak base + iron corner straps + gold clasp)
-  const chestParts = [
-    makeColoredWorldBoxGeometry(1.12, 0.72, 0.82, 0, 0.36, 0, 0xa8763c, 1.0),
-    makeColoredWorldBoxGeometry(1.16, 0.18, 0.86, 0, 0.68, 0, 0x384254, 0.95),
-    makeColoredWorldBoxGeometry(1.06, 0.2, 0.76, 0, 0.82, 0, 0xb88446, 1.02),
-    makeColoredWorldBoxGeometry(0.24, 0.26, 0.12, 0, 0.64, 0.43, 0xf2c15a, 1.05),
+  // 4. Generator Shrine Pedestal 3D (bottom-center pivot y=0, total height 3.5 under floating crystal)
+  const shrineParts = [
+    makeColoredWorldBoxGeometry(2.4, 0.7, 2.4, 0, 0.35, 0, 0x6c788a, 0.95),
+    makeColoredWorldBoxGeometry(1.6, 2.0, 1.6, 0, 1.7, 0, 0x384254, 0.98),
+    makeColoredWorldBoxGeometry(2.1, 0.45, 2.1, 0, 2.925, 0, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(1.2, 0.35, 1.2, 0, 3.325, 0, 0x4c586e, 1.0),
   ];
-  const chestGeo = mergeGeometries(chestParts, false);
-  for (const g of chestParts) g.dispose();
-  chestGeo.computeBoundingSphere();
+  const shrine3dGeo = mergeGeometries(shrineParts, false);
+  for (const g of shrineParts) g.dispose();
+  shrine3dGeo.computeBoundingSphere();
 
-  // 4. Team Banner Post (wood pole + gold crossbar + neutral white banner cloth tinted via setColorAt)
-  const bannerParts = [
-    makeColoredWorldBoxGeometry(0.18, 3.6, 0.18, 0, 1.8, 0, 0x9a754c, 1.0),
-    makeColoredWorldBoxGeometry(1.15, 0.14, 0.16, 0, 3.42, 0.08, 0xf2c15a, 1.04),
-    makeColoredWorldBoxGeometry(0.28, 0.28, 0.28, 0, 3.74, 0, 0xf7cf47, 1.06),
-    makeColoredWorldBoxGeometry(0.92, 1.75, 0.12, 0, 2.48, 0.16, 0xffffff, 1.0),
-  ];
-  const bannerGeo = mergeGeometries(bannerParts, false);
-  for (const g of bannerParts) g.dispose();
-  bannerGeo.computeBoundingSphere();
+  // 5. Single shared 2-triangle PlaneGeometry billboard (bottom-center pivot at y=0)
+  const billboardGeo = new THREE.PlaneGeometry(1, 1);
+  billboardGeo.translate(0, 0.5, 0);
 
-  // 5. Flat Moss Patch (low 2-tier turf cluster)
-  const mossParts = [
-    makeColoredWorldBoxGeometry(1.6, 0.06, 1.3, 0, 0.03, 0, 0x459438, 1.0),
-    makeColoredWorldBoxGeometry(0.9, 0.08, 0.8, 0.22, 0.04, -0.14, 0x5eb84b, 1.03),
-  ];
-  const mossGeo = mergeGeometries(mossParts, false);
-  for (const g of mossParts) g.dispose();
-  mossGeo.computeBoundingSphere();
+  // 6. Single shared 2-triangle horizontal ground shadow decal plane
+  const shadowDecalGeo = new THREE.PlaneGeometry(1, 1);
+  shadowDecalGeo.rotateX(-Math.PI / 2);
 
-  // 6. Floating Generator Crystal + Halo Ring (white vertex-colored for per-instance emerald/cyan/gold tint)
+  // 7. Floating Generator Crystal + Halo Ring (white vertex-colored for per-instance emerald/cyan/gold tint)
   const gemGeo = new THREE.OctahedronGeometry(0.72, 0);
   const ringGeo = new THREE.TorusGeometry(1.15, 0.075, 5, 12);
   const crystalGeo = mergeColoredParts([
@@ -287,19 +353,21 @@ export function buildArenaPropAssets(): ArenaPropAssets {
   const crystalMat = new THREE.MeshBasicMaterial({ vertexColors: true });
 
   return {
-    treeGeo,
-    rockGeo,
-    chestGeo,
-    bannerGeo,
-    mossGeo,
+    watchtower3dGeo,
+    tree3dGeo,
+    archway3dGeo,
+    shrine3dGeo,
+    billboardGeo,
+    shadowDecalGeo,
     crystalGeo,
     crystalMat,
     dispose: () => {
-      treeGeo.dispose();
-      rockGeo.dispose();
-      chestGeo.dispose();
-      bannerGeo.dispose();
-      mossGeo.dispose();
+      watchtower3dGeo.dispose();
+      tree3dGeo.dispose();
+      archway3dGeo.dispose();
+      shrine3dGeo.dispose();
+      billboardGeo.dispose();
+      shadowDecalGeo.dispose();
       crystalGeo.dispose();
       crystalMat.dispose();
     },
@@ -359,7 +427,7 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
 }
 
 export function buildSkyDome(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(460, 16, 12);
+  const geo = new THREE.SphereGeometry(250, 16, 12);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -491,23 +559,14 @@ function makeSpriteLabel(text: string, subText: string, accentHex: string): THRE
 }
 
 const sharedNpcMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-let sharedNpcShadowGeo: THREE.PlaneGeometry | null = null;
 
 /**
- * Low-poly Mech Quartermaster / Forge Automaton NPC merged into 1 static body mesh + shadow + label.
+ * Low-poly Mech Quartermaster / Forge Automaton NPC merged into 1 static body mesh + label.
+ * (Contact shadows are rendered globally in 1 batched InstancedMesh.)
  */
-export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId, shadowTex: THREE.Texture): THREE.Group {
+export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId): THREE.Group {
   const cfg = TEAM_CONFIGS[team];
   const group = new THREE.Group();
-
-  if (!sharedNpcShadowGeo) sharedNpcShadowGeo = new THREE.PlaneGeometry(1.85, 1.85);
-  const sh = new THREE.Mesh(
-    sharedNpcShadowGeo,
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.52 }),
-  );
-  sh.rotation.x = -Math.PI / 2;
-  sh.position.y = 0.02;
-  group.add(sh);
 
   const accentColor = kind === 'shop' ? 0xf59e0b : 0x06b6d4;
   const visorColor = kind === 'shop' ? 0xfef08a : 0x67e8f9;
@@ -572,6 +631,7 @@ export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId, shadowTex:
 export interface BotRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  lodMesh: THREE.Mesh;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
   leftLeg: THREE.Group;
@@ -582,11 +642,11 @@ export interface BotRig {
   hpBarFill: THREE.Mesh;
   nameSprite: THREE.Sprite;
   hitFlashMats: THREE.MeshLambertMaterial[];
-  shadowDisc: THREE.Mesh;
 }
 
 interface TeamBotGeos {
   bodyGeo: THREE.BufferGeometry;
+  lodGeo: THREE.BufferGeometry;
   legGeo: THREE.BufferGeometry;
   leftArmGeo: THREE.BufferGeometry;
   rightArmGeo: THREE.BufferGeometry;
@@ -595,7 +655,6 @@ interface TeamBotGeos {
 const teamBotGeoCache: Partial<Record<TeamId, TeamBotGeos>> = {};
 let sharedArmorGeo: THREE.BufferGeometry | null = null;
 let sharedBotSwordGeo: THREE.BoxGeometry | null = null;
-let sharedBotShadowGeo: THREE.PlaneGeometry | null = null;
 let sharedHpBgGeo: THREE.PlaneGeometry | null = null;
 let sharedHpFillGeo: THREE.PlaneGeometry | null = null;
 let sharedHpBgMat: THREE.MeshBasicMaterial | null = null;
@@ -614,8 +673,6 @@ function getTeamBotGeos(team: TeamId): TeamBotGeos {
     { geo: legBox, color: 0x334155, px: 0, py: -0.28, pz: 0 },
     { geo: bootBox, color: teamCol, px: 0, py: -0.6, pz: -0.02 },
   ]);
-  legBox.dispose();
-  bootBox.dispose();
 
   const armBox = new THREE.BoxGeometry(0.2, 0.58, 0.22);
   const pldBox = new THREE.BoxGeometry(0.28, 0.24, 0.34);
@@ -627,8 +684,6 @@ function getTeamBotGeos(team: TeamId): TeamBotGeos {
     { geo: pldBox, color: teamCol, px: 0.04, py: 0.06, pz: 0, rz: -0.22 },
     { geo: armBox, color: 0x334155, px: 0, py: -0.28, pz: 0 },
   ]);
-  armBox.dispose();
-  pldBox.dispose();
 
   const torsoBox = new THREE.BoxGeometry(0.6, 0.68, 0.36);
   const coreOct = new THREE.OctahedronGeometry(0.12, 0);
@@ -638,7 +693,7 @@ function getTeamBotGeos(team: TeamId): TeamBotGeos {
   const crestBox = new THREE.BoxGeometry(0.1, 0.18, 0.48);
   const visorBox = new THREE.BoxGeometry(0.38, 0.11, 0.05);
 
-  const bodyGeo = mergeColoredParts([
+  const bodyParts: ColoredPart[] = [
     { geo: torsoBox, color: teamCol, px: 0, py: 1.02, pz: 0 },
     { geo: coreOct, color: glowCol, px: 0, py: 1.08, pz: -0.2 },
     { geo: packBox, color: 0x1e293b, px: 0, py: 1.05, pz: 0.25 },
@@ -647,7 +702,26 @@ function getTeamBotGeos(team: TeamId): TeamBotGeos {
     { geo: headBox, color: 0x334155, px: 0, py: 1.56, pz: 0 },
     { geo: crestBox, color: teamCol, px: 0, py: 1.82, pz: 0 },
     { geo: visorBox, color: 0xf8fafc, px: 0, py: 1.57, pz: -0.22 },
+  ];
+  const bodyGeo = mergeColoredParts(bodyParts);
+
+  // Complete 1-draw-call full-body trooper LOD geometry (torso + head + static legs + arms) for >=15m distance
+  const lodGeo = mergeColoredParts([
+    ...bodyParts,
+    { geo: legBox, color: 0x334155, px: -0.16, py: 0.4, pz: 0 },
+    { geo: legBox, color: 0x334155, px: 0.16, py: 0.4, pz: 0 },
+    { geo: bootBox, color: teamCol, px: -0.16, py: 0.08, pz: -0.02 },
+    { geo: bootBox, color: teamCol, px: 0.16, py: 0.08, pz: -0.02 },
+    { geo: pldBox, color: teamCol, px: -0.46, py: 1.34, pz: 0, rz: 0.22 },
+    { geo: pldBox, color: teamCol, px: 0.46, py: 1.34, pz: 0, rz: -0.22 },
+    { geo: armBox, color: 0x334155, px: -0.42, py: 1.0, pz: 0 },
+    { geo: armBox, color: 0x334155, px: 0.42, py: 1.0, pz: 0 },
   ]);
+
+  legBox.dispose();
+  bootBox.dispose();
+  armBox.dispose();
+  pldBox.dispose();
   torsoBox.dispose();
   coreOct.dispose();
   packBox.dispose();
@@ -656,7 +730,7 @@ function getTeamBotGeos(team: TeamId): TeamBotGeos {
   crestBox.dispose();
   visorBox.dispose();
 
-  const geos = { bodyGeo, legGeo, leftArmGeo, rightArmGeo };
+  const geos = { bodyGeo, lodGeo, legGeo, leftArmGeo, rightArmGeo };
   teamBotGeoCache[team] = geos;
   return geos;
 }
@@ -677,20 +751,12 @@ function getSharedArmorGeo(): THREE.BufferGeometry {
 
 /**
  * Low-poly armored Mech Trooper bot rig with merged per-limb geometries, shared buffers, and MeshLambertMaterial.
+ * (Contact shadows are rendered in 1 shared InstancedMesh across all entities.)
  */
-export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Texture): BotRig {
+export function buildBotModel(team: TeamId, name: string): BotRig {
   const cfg = TEAM_CONFIGS[team];
   const geos = getTeamBotGeos(team);
   const root = new THREE.Group();
-
-  if (!sharedBotShadowGeo) sharedBotShadowGeo = new THREE.PlaneGeometry(1.25, 1.25);
-  const shadowDisc = new THREE.Mesh(
-    sharedBotShadowGeo,
-    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.45 }),
-  );
-  shadowDisc.rotation.x = -Math.PI / 2;
-  shadowDisc.position.y = 0.025;
-  root.add(shadowDisc);
 
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -718,6 +784,11 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
   // Merged torso + pack + head + crest + visor (1 draw call instead of 8)
   const bodyMesh = new THREE.Mesh(geos.bodyGeo, bodyMat);
   bodyGroup.add(bodyMesh);
+
+  // Full-body 1-draw-call LOD mesh for >=15m distance
+  const lodMesh = new THREE.Mesh(geos.lodGeo, bodyMat);
+  lodMesh.visible = false;
+  root.add(lodMesh);
 
   // Merged upgrade armor chestplate + helmet overlay (1 draw call instead of 2)
   const armorOverlay = new THREE.Mesh(getSharedArmorGeo(), armorMat);
@@ -781,6 +852,7 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
   return {
     root,
     bodyGroup,
+    lodMesh,
     leftArm,
     rightArm,
     leftLeg,
@@ -791,7 +863,6 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
     hpBarFill,
     nameSprite,
     hitFlashMats,
-    shadowDisc,
   };
 }
 

@@ -30,7 +30,7 @@ export interface VoxelHit {
   entry: VoxelEntry;
 }
 
-export type SlabRole = 'top' | 'underside' | 'dais' | 'pad' | 'pillar' | 'trim' | 'beacon';
+export type SlabRole = 'top' | 'underside' | 'dais' | 'pad' | 'pillar' | 'trim' | 'beacon' | 'collider';
 
 export interface TerrainSlab {
   minX: number;
@@ -58,9 +58,10 @@ export interface IslandColliderGroup {
   slabs: TerrainSlab[];
 }
 
-export type PropKind = 'tree' | 'rock' | 'chest' | 'banner' | 'moss';
+export type PropKind = 'rock' | 'chest' | 'banner' | 'moss';
 
 export interface ArenaProp {
+  islandIdx: number;
   kind: PropKind;
   x: number;
   y: number;
@@ -68,6 +69,29 @@ export interface ArenaProp {
   rotY: number;
   scale: number;
   colorHex?: number;
+}
+
+export type LandmarkKind = 'watchtower' | 'tree' | 'archway' | 'shrine' | 'base';
+
+export interface ArenaLandmark {
+  kind: LandmarkKind;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  scale: number;
+  bbW: number;
+  bbH: number;
+  colorHex?: number;
+  crystalHex?: number;
+}
+
+export interface StaticShadowDecal {
+  x: number;
+  y: number;
+  z: number;
+  sx: number;
+  sz: number;
 }
 
 export function voxelKey(x: number, y: number, z: number): number {
@@ -181,6 +205,8 @@ export class VoxelWorld {
   blocks: Map<number, VoxelEntry> = new Map();
   islandColliders: IslandColliderGroup[] = [];
   arenaProps: ArenaProp[] = [];
+  arenaLandmarks: ArenaLandmark[] = [];
+  staticShadows: StaticShadowDecal[] = [];
   private columnTopY: Map<number, number> = new Map();
   dirty = true;
   version = 0;
@@ -189,19 +215,30 @@ export class VoxelWorld {
     this.blocks.clear();
     this.islandColliders = [];
     this.arenaProps = [];
+    this.arenaLandmarks = [];
+    this.staticShadows = [];
     this.columnTopY.clear();
     this.dirty = true;
     this.version++;
   }
 
-  addIslandCollider(island: IslandColliderGroup) {
+  addIslandCollider(island: IslandColliderGroup): number {
     this.islandColliders.push(island);
     this.dirty = true;
     this.version++;
+    return this.islandColliders.length - 1;
   }
 
   addProp(prop: ArenaProp) {
     this.arenaProps.push(prop);
+  }
+
+  addLandmark(lm: ArenaLandmark) {
+    this.arenaLandmarks.push(lm);
+  }
+
+  addShadowDecal(sh: StaticShadowDecal) {
+    this.staticShadows.push(sh);
   }
 
   private getSlabAt(ix: number, iy: number, iz: number): TerrainSlab | undefined {
@@ -665,225 +702,229 @@ function finalizeIslandBounds(
 export function generateBedWarsWorld(world: VoxelWorld) {
   world.clear();
 
-  // 1. Massive 72x72 Center Island with Stepped Temple Pavilion, Generator Shrines, Ruined Arches & Rim Parapets
+  // 1. 44x44 Center Island ([-22..22)) with 16x16 Stepped Temple Pavilion, Generator Shrines, Ruined Arches & Rim Parapets
   {
     const slabs: TerrainSlab[] = [
-      // Top grass platform (72x72: [-36..36))
+      // Top grass platform (44x44: [-22..22))
       { minX: -CENTER_HALF, minY: 0, minZ: -CENTER_HALF, maxX: CENTER_HALF, maxY: 1, maxZ: CENTER_HALF, type: 'grass', role: 'top' },
       // Stepped underside layers
-      { minX: -33, minY: -2, minZ: -33, maxX: 33, maxY: 0, maxZ: 33, type: 'dirt', role: 'underside' },
-      { minX: -27, minY: -5, minZ: -27, maxX: 27, maxY: -2, maxZ: 27, type: 'stone', role: 'underside' },
-      { minX: -19, minY: -9, minZ: -19, maxX: 19, maxY: -5, maxZ: 19, type: 'deepslate', role: 'underside' },
-      { minX: -10, minY: -13, minZ: -10, maxX: 10, maxY: -9, maxZ: 10, type: 'deepslate', role: 'underside' },
+      { minX: -20, minY: -2, minZ: -20, maxX: 20, maxY: 0, maxZ: 20, type: 'dirt', role: 'underside' },
+      { minX: -16, minY: -5, minZ: -16, maxX: 16, maxY: -2, maxZ: 16, type: 'stone', role: 'underside' },
+      { minX: -11, minY: -8, minZ: -11, maxX: 11, maxY: -5, maxZ: 11, type: 'deepslate', role: 'underside' },
+      { minX: -5, minY: -11, minZ: -5, maxX: 5, maxY: -8, maxZ: 5, type: 'deepslate', role: 'underside' },
 
-      // Raised 24x24 central stone dais (y = 1..2)
+      // Raised 16x16 central stone dais (y = 1..2)
       { minX: -CENTER_DAIS_HALF, minY: 1, minZ: -CENTER_DAIS_HALF, maxX: CENTER_DAIS_HALF, maxY: 2, maxZ: CENTER_DAIS_HALF, type: 'stone', role: 'dais' },
-      // Short stairs on all 4 sides leading cleanly up onto the 24x24 dais (y = 1..1.5)
-      { minX: -5, minY: 1, minZ: 12, maxX: 5, maxY: 1.5, maxZ: 14, type: 'cobble', role: 'dais' },
-      { minX: -5, minY: 1, minZ: -14, maxX: 5, maxY: 1.5, maxZ: -12, type: 'cobble', role: 'dais' },
-      { minX: 12, minY: 1, minZ: -5, maxX: 14, maxY: 1.5, maxZ: 5, type: 'cobble', role: 'dais' },
-      { minX: -14, minY: 1, minZ: -5, maxX: -12, maxY: 1.5, maxZ: 5, type: 'cobble', role: 'dais' },
-      // Low step borders flanking the stairs
-      { minX: -12, minY: 1, minZ: 12, maxX: -5, maxY: 2.2, maxZ: 13, type: 'deepslate', role: 'trim' },
-      { minX: 5, minY: 1, minZ: 12, maxX: 12, maxY: 2.2, maxZ: 13, type: 'deepslate', role: 'trim' },
-      { minX: -12, minY: 1, minZ: -13, maxX: -5, maxY: 2.2, maxZ: -12, type: 'deepslate', role: 'trim' },
-      { minX: 5, minY: 1, minZ: -13, maxX: 12, maxY: 2.2, maxZ: -12, type: 'deepslate', role: 'trim' },
+      // Short stairs on all 4 sides leading up onto the 16x16 dais (y = 1..1.5)
+      { minX: -3, minY: 1, minZ: 8, maxX: 3, maxY: 1.5, maxZ: 10, type: 'cobble', role: 'dais' },
+      { minX: -3, minY: 1, minZ: -10, maxX: 3, maxY: 1.5, maxZ: -8, type: 'cobble', role: 'dais' },
+      { minX: 8, minY: 1, minZ: -3, maxX: 10, maxY: 1.5, maxZ: 3, type: 'cobble', role: 'dais' },
+      { minX: -10, minY: 1, minZ: -3, maxX: -8, maxY: 1.5, maxZ: 3, type: 'cobble', role: 'dais' },
+      // Low step curbs flanking stairs
+      { minX: -8, minY: 1, minZ: 8, maxX: -3, maxY: 2.1, maxZ: 9, type: 'deepslate', role: 'trim' },
+      { minX: 3, minY: 1, minZ: 8, maxX: 8, maxY: 2.1, maxZ: 9, type: 'deepslate', role: 'trim' },
+      { minX: -8, minY: 1, minZ: -9, maxX: -3, maxY: 2.1, maxZ: -8, type: 'deepslate', role: 'trim' },
+      { minX: 3, minY: 1, minZ: -9, maxX: 8, maxY: 2.1, maxZ: -8, type: 'deepslate', role: 'trim' },
 
       // Central emerald spire plinth + beacon (keeps (0,0,0) and (0,5,0) emerald_block)
-      { minX: -2, minY: 2, minZ: -2, maxX: 3, maxY: 2.4, maxZ: 3, type: 'gold_block', role: 'dais' },
-      { minX: -1, minY: 2.4, minZ: -1, maxX: 2, maxY: 4, maxZ: 2, type: 'deepslate', role: 'pillar' },
-      { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 10, maxZ: 1, type: 'emerald_block', role: 'beacon' },
+      { minX: -1.5, minY: 2, minZ: -1.5, maxX: 2.5, maxY: 2.4, maxZ: 2.5, type: 'gold_block', role: 'dais' },
+      { minX: -0.5, minY: 2.4, minZ: -0.5, maxX: 1.5, maxY: 3.8, maxZ: 1.5, type: 'deepslate', role: 'pillar' },
+      { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 8.2, maxZ: 1, type: 'emerald_block', role: 'beacon' },
     ];
+    world.addShadowDecal({ x: 0.5, y: 2.02, z: 0.5, sx: 4.5, sz: 4.5 });
 
     // Temple Pavilion: 4 Corner Pillars with Gold Caps + Overhead Roof Frame Beams
     for (const [px, pz] of [
-      [-10, -10],
-      [10, -10],
-      [-10, 10],
-      [10, 10],
+      [-6.5, -6.5],
+      [6.5, -6.5],
+      [-6.5, 6.5],
+      [6.5, 6.5],
     ]) {
-      slabs.push({ minX: px - 1, minY: 2, minZ: pz - 1, maxX: px + 1, maxY: 3, maxZ: pz + 1, type: 'deepslate', role: 'pillar' });
-      slabs.push({ minX: px - 0.85, minY: 3, minZ: pz - 0.85, maxX: px + 0.85, maxY: 7.5, maxZ: pz + 0.85, type: 'stone', role: 'pillar' });
-      slabs.push({ minX: px - 1.1, minY: 7.5, minZ: pz - 1.1, maxX: px + 1.1, maxY: 8.5, maxZ: pz + 1.1, type: 'gold_block', role: 'trim' });
-      slabs.push({ minX: px - 0.5, minY: 9.5, minZ: pz - 0.5, maxX: px + 0.5, maxY: 10.3, maxZ: pz + 0.5, type: 'lantern', role: 'beacon' });
+      slabs.push({ minX: px - 0.85, minY: 2, minZ: pz - 0.85, maxX: px + 0.85, maxY: 2.8, maxZ: pz + 0.85, type: 'deepslate', role: 'pillar' });
+      slabs.push({ minX: px - 0.65, minY: 2.8, minZ: pz - 0.65, maxX: px + 0.65, maxY: 6.4, maxZ: pz + 0.65, type: 'stone', role: 'pillar' });
+      slabs.push({ minX: px - 0.9, minY: 6.4, minZ: pz - 0.9, maxX: px + 0.9, maxY: 7.2, maxZ: pz + 0.9, type: 'gold_block', role: 'trim' });
+      slabs.push({ minX: px - 0.4, minY: 8.0, minZ: pz - 0.4, maxX: px + 0.4, maxY: 8.7, maxZ: pz + 0.4, type: 'lantern', role: 'beacon' });
+      world.addShadowDecal({ x: px, y: 2.02, z: pz, sx: 2.6, sz: 2.6 });
     }
-    // Pavilion perimeter roof frame beams (y = 8.5..9.5) & cross beams framing the spire
-    slabs.push({ minX: -11, minY: 8.5, minZ: -11, maxX: 11, maxY: 9.4, maxZ: -9, type: 'deepslate', role: 'trim' });
-    slabs.push({ minX: -11, minY: 8.5, minZ: 9, maxX: 11, maxY: 9.4, maxZ: 11, type: 'deepslate', role: 'trim' });
-    slabs.push({ minX: -11, minY: 8.5, minZ: -9, maxX: -9, maxY: 9.4, maxZ: 9, type: 'deepslate', role: 'trim' });
-    slabs.push({ minX: 9, minY: 8.5, minZ: -9, maxX: 11, maxY: 9.4, maxZ: 9, type: 'deepslate', role: 'trim' });
-    // Inner cross beams & gold skylight ring
-    slabs.push({ minX: -9, minY: 8.8, minZ: -0.6, maxX: -2, maxY: 9.4, maxZ: 0.6, type: 'stone', role: 'trim' });
-    slabs.push({ minX: 2, minY: 8.8, minZ: -0.6, maxX: 9, maxY: 9.4, maxZ: 0.6, type: 'stone', role: 'trim' });
-    slabs.push({ minX: -0.6, minY: 8.8, minZ: -9, maxX: 0.6, maxY: 9.4, maxZ: -2, type: 'stone', role: 'trim' });
-    slabs.push({ minX: -0.6, minY: 8.8, minZ: 2, maxX: 0.6, maxY: 9.4, maxZ: 9, type: 'stone', role: 'trim' });
-    slabs.push({ minX: -2.4, minY: 8.8, minZ: -2.4, maxX: 2.4, maxY: 9.5, maxZ: -1.6, type: 'gold_block', role: 'trim' });
-    slabs.push({ minX: -2.4, minY: 8.8, minZ: 1.6, maxX: 2.4, maxY: 9.5, maxZ: 2.4, type: 'gold_block', role: 'trim' });
-    slabs.push({ minX: -2.4, minY: 8.8, minZ: -1.6, maxX: -1.6, maxY: 9.5, maxZ: 1.6, type: 'gold_block', role: 'trim' });
-    slabs.push({ minX: 1.6, minY: 8.8, minZ: -1.6, maxX: 2.4, maxY: 9.5, maxZ: 1.6, type: 'gold_block', role: 'trim' });
+    // Pavilion perimeter roof frame beams (y = 7.2..8.0) & skylight crown
+    slabs.push({ minX: -7.4, minY: 7.2, minZ: -7.4, maxX: 7.4, maxY: 8.0, maxZ: -5.6, type: 'deepslate', role: 'trim' });
+    slabs.push({ minX: -7.4, minY: 7.2, minZ: 5.6, maxX: 7.4, maxY: 8.0, maxZ: 7.4, type: 'deepslate', role: 'trim' });
+    slabs.push({ minX: -7.4, minY: 7.2, minZ: -5.6, maxX: -5.6, maxY: 8.0, maxZ: 5.6, type: 'deepslate', role: 'trim' });
+    slabs.push({ minX: 5.6, minY: 7.2, minZ: -5.6, maxX: 7.4, maxY: 8.0, maxZ: 5.6, type: 'deepslate', role: 'trim' });
+    slabs.push({ minX: -5.6, minY: 7.4, minZ: -0.5, maxX: -1.8, maxY: 8.0, maxZ: 0.5, type: 'stone', role: 'trim' });
+    slabs.push({ minX: 1.8, minY: 7.4, minZ: -0.5, maxX: 5.6, maxY: 8.0, maxZ: 0.5, type: 'stone', role: 'trim' });
+    slabs.push({ minX: -0.5, minY: 7.4, minZ: -5.6, maxX: 0.5, maxY: 8.0, maxZ: -1.8, type: 'stone', role: 'trim' });
+    slabs.push({ minX: -0.5, minY: 7.4, minZ: 1.8, maxX: 0.5, maxY: 8.0, maxZ: 5.6, type: 'stone', role: 'trim' });
+    slabs.push({ minX: -2.0, minY: 7.4, minZ: -2.0, maxX: 2.0, maxY: 8.1, maxZ: -1.3, type: 'gold_block', role: 'trim' });
+    slabs.push({ minX: -2.0, minY: 7.4, minZ: 1.3, maxX: 2.0, maxY: 8.1, maxZ: 2.0, type: 'gold_block', role: 'trim' });
+    slabs.push({ minX: -2.0, minY: 7.4, minZ: -1.3, maxX: -1.3, maxY: 8.1, maxZ: 1.3, type: 'gold_block', role: 'trim' });
+    slabs.push({ minX: 1.3, minY: 7.4, minZ: -1.3, maxX: 2.0, maxY: 8.1, maxZ: 1.3, type: 'gold_block', role: 'trim' });
 
-    // 4 Emerald/Diamond Generator Shrines around the 24x24 dais (stone rim + low pedestal + crystal above)
-    const pylonCoords: Array<{ px: number; pz: number; gemType: BlockType }> = [
-      { px: 16, pz: 0, gemType: 'emerald_block' },
-      { px: -16, pz: 0, gemType: 'emerald_block' },
-      { px: 0, pz: 16, gemType: 'diamond_block' },
-      { px: 0, pz: -16, gemType: 'diamond_block' },
+    // 4 Emerald/Diamond Generator Shrines around the 16x16 dais (inlaid pad + stone curbs + LOD shrine pedestal)
+    const pylonCoords: Array<{ px: number; pz: number; gemType: BlockType; crystalHex: number }> = [
+      { px: 11, pz: 0, gemType: 'emerald_block', crystalHex: 0x34d399 },
+      { px: -11, pz: 0, gemType: 'emerald_block', crystalHex: 0x34d399 },
+      { px: 0, pz: 11, gemType: 'diamond_block', crystalHex: 0x38bdf8 },
+      { px: 0, pz: -11, gemType: 'diamond_block', crystalHex: 0x38bdf8 },
     ];
-    for (const { px, pz, gemType } of pylonCoords) {
-      // Generator pad inlaid flush at y=0
+    for (const { px, pz, gemType, crystalHex } of pylonCoords) {
       slabs.push({ minX: px - 1, minY: 0, minZ: pz - 1, maxX: px + 2, maxY: 1, maxZ: pz + 2, type: gemType, role: 'pad' });
-      // Stone rim framing flanks of generator pad (leaves cardinal approach completely open)
       if (px !== 0) {
-        slabs.push({ minX: px - 1, minY: 1, minZ: pz - 2, maxX: px + 2, maxY: 1.5, maxZ: pz - 1, type: 'stone', role: 'trim' });
-        slabs.push({ minX: px - 1, minY: 1, minZ: pz + 2, maxX: px + 2, maxY: 1.5, maxZ: pz + 3, type: 'stone', role: 'trim' });
+        slabs.push({ minX: px - 1, minY: 1, minZ: pz - 2, maxX: px + 2, maxY: 1.45, maxZ: pz - 1, type: 'stone', role: 'trim' });
+        slabs.push({ minX: px - 1, minY: 1, minZ: pz + 2, maxX: px + 2, maxY: 1.45, maxZ: pz + 3, type: 'stone', role: 'trim' });
       } else {
-        slabs.push({ minX: px - 2, minY: 1, minZ: pz - 1, maxX: px - 1, maxY: 1.5, maxZ: pz + 2, type: 'stone', role: 'trim' });
-        slabs.push({ minX: px + 2, minY: 1, minZ: pz - 1, maxX: px + 3, maxY: 1.5, maxZ: pz + 2, type: 'stone', role: 'trim' });
+        slabs.push({ minX: px - 2, minY: 1, minZ: pz - 1, maxX: px - 1, maxY: 1.45, maxZ: pz + 2, type: 'stone', role: 'trim' });
+        slabs.push({ minX: px + 2, minY: 1, minZ: pz - 1, maxX: px + 3, maxY: 1.45, maxZ: pz + 2, type: 'stone', role: 'trim' });
       }
-      // Low stepped shrine pedestal beside pad (leaves x=0, z=20..24.5 open for bridging & tests)
-      const sx = px === 0 ? Math.sign(pz) * 4 : px;
-      const sz = pz === 0 ? -Math.sign(px) * 4 : pz;
-      slabs.push({ minX: sx - 1, minY: 1, minZ: sz - 1, maxX: sx + 2, maxY: 1.8, maxZ: sz + 2, type: 'stone', role: 'pillar' });
-      slabs.push({ minX: sx - 0.5, minY: 1.8, minZ: sz - 0.5, maxX: sx + 1.5, maxY: 4.2, maxZ: sz + 1.5, type: 'deepslate', role: 'pillar' });
-      slabs.push({ minX: sx - 0.6, minY: 4.2, minZ: sz - 0.6, maxX: sx + 1.6, maxY: 4.8, maxZ: sz + 1.6, type: 'gold_block', role: 'trim' });
-      slabs.push({ minX: sx, minY: 4.8, minZ: sz, maxX: sx + 1, maxY: 5.5, maxZ: sz + 1, type: gemType, role: 'beacon' });
+      const sx = px === 0 ? Math.sign(pz) * 3 : px;
+      const sz = pz === 0 ? -Math.sign(px) * 3 : pz;
+      slabs.push({ minX: sx - 0.8, minY: 1, minZ: sz - 0.8, maxX: sx + 1.8, maxY: 4.5, maxZ: sz + 1.8, type: 'stone', role: 'collider' });
+      world.addLandmark({
+        kind: 'shrine',
+        x: sx + 0.5,
+        y: 1,
+        z: sz + 0.5,
+        rotY: 0,
+        scale: 1.0,
+        bbW: 3.0,
+        bbH: 4.8,
+        crystalHex,
+      });
+      world.addShadowDecal({ x: sx + 0.5, y: 1.02, z: sz + 0.5, sx: 2.8, sz: 2.8 });
     }
 
-    // 4 Ruined Archways / Stone Gate Monuments facing the 4 base directions (±30)
-    const gateDirs: Array<[number, number]> = [
-      [30, 0],
-      [-30, 0],
-      [0, 30],
-      [0, -30],
-    ];
-    for (const [gx, gz] of gateDirs) {
+    // 4 Ruined Archways / Stone Gate Monuments facing the 4 base directions (±17.5)
+    // Leaves center [-3.2..3.2] open so (0, 1, 20) & z=20..24.5 stay unobstructed
+    for (const [gx, gz, rotY] of [
+      [17.5, 0, Math.PI / 2],
+      [-17.5, 0, Math.PI / 2],
+      [0, 17.5, 0],
+      [0, -17.5, 0],
+    ] as Array<[number, number, number]>) {
       if (gx !== 0) {
-        // East / West gates (wide 8-block opening on Z = [-4..4])
-        slabs.push({ minX: gx - 1, minY: 1, minZ: -6, maxX: gx + 1, maxY: 6.2, maxZ: -4, type: 'stone', role: 'pillar' });
-        slabs.push({ minX: gx - 1, minY: 1, minZ: 4, maxX: gx + 1, maxY: 5.4, maxZ: 6, type: 'cobble', role: 'pillar' });
-        slabs.push({ minX: gx - 1, minY: 6.2, minZ: -6, maxX: gx + 1, maxY: 7.0, maxZ: -1, type: 'deepslate', role: 'trim' });
-        slabs.push({ minX: gx - 1, minY: 5.4, minZ: 1, maxX: gx + 1, maxY: 6.4, maxZ: 6, type: 'stone', role: 'trim' });
-        slabs.push({ minX: gx - 0.6, minY: 7.0, minZ: -5.5, maxX: gx + 0.6, maxY: 7.5, maxZ: -4.2, type: 'gold_block', role: 'trim' });
+        slabs.push({ minX: gx - 0.9, minY: 1, minZ: -4.2, maxX: gx + 0.9, maxY: 5.2, maxZ: -2.6, type: 'stone', role: 'collider' });
+        slabs.push({ minX: gx - 0.9, minY: 1, minZ: 2.6, maxX: gx + 0.9, maxY: 5.2, maxZ: 4.2, type: 'stone', role: 'collider' });
+        world.addShadowDecal({ x: gx, y: 1.02, z: -3.4, sx: 2.4, sz: 2.4 });
+        world.addShadowDecal({ x: gx, y: 1.02, z: 3.4, sx: 2.4, sz: 2.4 });
       } else {
-        // North / South gates (wide 8-block opening on X = [-4..4])
-        slabs.push({ minX: -6, minY: 1, minZ: gz - 1, maxX: -4, maxY: 6.2, maxZ: gz + 1, type: 'stone', role: 'pillar' });
-        slabs.push({ minX: 4, minY: 1, minZ: gz - 1, maxX: 6, maxY: 5.4, maxZ: gz + 1, type: 'cobble', role: 'pillar' });
-        slabs.push({ minX: -6, minY: 6.2, minZ: gz - 1, maxX: -1, maxY: 7.0, maxZ: gz + 1, type: 'deepslate', role: 'trim' });
-        slabs.push({ minX: 1, minY: 5.4, minZ: gz - 1, maxX: 6, maxY: 6.4, maxZ: gz + 1, type: 'stone', role: 'trim' });
-        slabs.push({ minX: -5.5, minY: 7.0, minZ: gz - 0.6, maxX: -4.2, maxY: 7.5, maxZ: gz + 0.6, type: 'gold_block', role: 'trim' });
+        slabs.push({ minX: -4.2, minY: 1, minZ: gz - 0.9, maxX: -2.6, maxY: 5.2, maxZ: gz + 0.9, type: 'stone', role: 'collider' });
+        slabs.push({ minX: 2.6, minY: 1, minZ: gz - 0.9, maxX: 4.2, maxY: 5.2, maxZ: gz + 0.9, type: 'stone', role: 'collider' });
+        world.addShadowDecal({ x: -3.4, y: 1.02, z: gz, sx: 2.4, sz: 2.4 });
+        world.addShadowDecal({ x: 3.4, y: 1.02, z: gz, sx: 2.4, sz: 2.4 });
       }
+      world.addLandmark({ kind: 'archway', x: gx, y: 1, z: gz, rotY, scale: 1.0, bbW: 7.4, bbH: 5.6 });
     }
 
-    // Outer Raised Stone Rim / Parapet along 72x72 edge (leaving 12-block wide cardinal bridge openings)
-    for (const edge of [-36, 35]) {
-      slabs.push({ minX: -34, minY: 1, minZ: edge, maxX: -6, maxY: 1.8, maxZ: edge + 1, type: 'stone', role: 'trim' });
-      slabs.push({ minX: 6, minY: 1, minZ: edge, maxX: 34, maxY: 1.8, maxZ: edge + 1, type: 'stone', role: 'trim' });
-      slabs.push({ minX: edge, minY: 1, minZ: -34, maxX: edge + 1, maxY: 1.8, maxZ: -6, type: 'stone', role: 'trim' });
-      slabs.push({ minX: edge, minY: 1, minZ: 6, maxX: edge + 1, maxY: 1.8, maxZ: 34, type: 'stone', role: 'trim' });
+    // Outer Raised Stone Rim / Parapet along 44x44 edge (leaving 9-block wide cardinal bridge openings)
+    for (const edge of [-22, 21]) {
+      slabs.push({ minX: -19, minY: 1, minZ: edge, maxX: -4.5, maxY: 1.7, maxZ: edge + 1, type: 'stone', role: 'trim' });
+      slabs.push({ minX: 4.5, minY: 1, minZ: edge, maxX: 19, maxY: 1.7, maxZ: edge + 1, type: 'stone', role: 'trim' });
+      slabs.push({ minX: edge, minY: 1, minZ: -19, maxX: edge + 1, maxY: 1.7, maxZ: -4.5, type: 'stone', role: 'trim' });
+      slabs.push({ minX: edge, minY: 1, minZ: 4.5, maxX: edge + 1, maxY: 1.7, maxZ: 19, type: 'stone', role: 'trim' });
     }
 
-    // 4 Corner Bastion Watchtowers on the 72x72 Center Island
+    // 4 Corner Bastion Watchtowers on the 44x44 Center Island (Near 3D <-> 2-triangle Billboard LOD)
     for (const [wx, wz] of [
-      [-33, -33],
-      [31, -33],
-      [-33, 31],
-      [31, 31],
+      [-19, -19],
+      [19, -19],
+      [-19, 19],
+      [19, 19],
     ]) {
-      slabs.push({ minX: wx - 1, minY: 1, minZ: wz - 1, maxX: wx + 3, maxY: 6.5, maxZ: wz + 3, type: 'deepslate', role: 'pillar' });
-      slabs.push({ minX: wx - 1.2, minY: 6.5, minZ: wz - 1.2, maxX: wx + 3.2, maxY: 7.2, maxZ: wz + 3.2, type: 'gold_block', role: 'trim' });
-      slabs.push({ minX: wx + 0.3, minY: 7.2, minZ: wz + 0.3, maxX: wx + 1.7, maxY: 8.6, maxZ: wz + 1.7, type: 'lantern', role: 'beacon' });
+      slabs.push({ minX: wx - 1.4, minY: 1, minZ: wz - 1.4, maxX: wx + 1.4, maxY: 6.2, maxZ: wz + 1.4, type: 'deepslate', role: 'collider' });
+      world.addLandmark({ kind: 'watchtower', x: wx, y: 1, z: wz, rotY: 0, scale: 1.0, bbW: 3.4, bbH: 6.6, colorHex: 0xfacc15 });
+      world.addShadowDecal({ x: wx, y: 1.02, z: wz, sx: 3.8, sz: 3.8 });
     }
 
     // Scattered Low Stone Cover Walls in outer Center quadrants
     for (const [cx, cz, horiz] of [
-      [21, 16, true],
-      [-21, -16, true],
-      [21, -16, false],
-      [-21, 16, false],
-      [15, 22, false],
-      [-15, -22, false],
-      [15, -22, true],
-      [-15, 22, true],
+      [13, 10, true],
+      [-13, -10, true],
+      [13, -10, false],
+      [-13, 10, false],
     ] as Array<[number, number, boolean]>) {
       if (horiz) {
-        slabs.push({ minX: cx - 2, minY: 1, minZ: cz - 0.5, maxX: cx + 2, maxY: 2.2, maxZ: cz + 0.5, type: 'cobble', role: 'trim' });
+        slabs.push({ minX: cx - 1.6, minY: 1, minZ: cz - 0.5, maxX: cx + 1.6, maxY: 2.0, maxZ: cz + 0.5, type: 'cobble', role: 'trim' });
       } else {
-        slabs.push({ minX: cx - 0.5, minY: 1, minZ: cz - 2, maxX: cx + 0.5, maxY: 2.2, maxZ: cz + 2, type: 'cobble', role: 'trim' });
+        slabs.push({ minX: cx - 0.5, minY: 1, minZ: cz - 1.6, maxX: cx + 0.5, maxY: 2.0, maxZ: cz + 1.6, type: 'cobble', role: 'trim' });
       }
     }
 
-    world.addIslandCollider(finalizeIslandBounds('center', 'center', 0, 0, slabs));
+    const centerIdx = world.addIslandCollider(finalizeIslandBounds('center', 'center', 0, 0, slabs));
 
-    // Center Island Stylized Trees (8 around outer rim) & Mossy Rocks / Moss Patches
+    // Stylized Trees around outer rim (Near 3D <-> 2-triangle Billboard LOD + fake baked shadow decal)
     const centerTrees: Array<[number, number, number]> = [
-      [-28, -14, 1.1],
-      [-28, 14, 1.0],
-      [28, -14, 1.05],
-      [28, 14, 1.12],
-      [-14, -28, 1.0],
-      [14, -28, 1.08],
-      [-14, 28, 1.1],
-      [14, 28, 0.96],
+      [-18, -9, 1.0],
+      [-18, 9, 0.95],
+      [18, -9, 0.98],
+      [18, 9, 1.04],
+      [-9, -18, 0.96],
+      [9, -18, 1.02],
+      [-9, 18, 1.0],
+      [9, 18, 0.94],
     ];
     for (let i = 0; i < centerTrees.length; i++) {
       const [tx, tz, sc] = centerTrees[i];
-      world.addProp({ kind: 'tree', x: tx, y: 1, z: tz, rotY: i * 0.9, scale: sc });
+      world.addLandmark({ kind: 'tree', x: tx, y: 1, z: tz, rotY: i * 0.9, scale: sc, bbW: 3.1 * sc, bbH: 4.8 * sc });
+      world.addShadowDecal({ x: tx, y: 1.02, z: tz, sx: 2.8 * sc, sz: 2.8 * sc });
     }
-    const centerRocks: Array<[number, number, number]> = [
-      [-24, -24, 1.15],
-      [24, -24, 1.0],
-      [-24, 24, 1.05],
-      [24, 24, 1.2],
-      [-26, -7, 0.85],
-      [26, 7, 0.9],
-      [-7, -26, 0.9],
-      [7, 26, 0.85],
-    ];
-    for (let i = 0; i < centerRocks.length; i++) {
-      const [rx, rz, sc] = centerRocks[i];
-      world.addProp({ kind: 'rock', x: rx, y: 1, z: rz, rotY: i * 1.1, scale: sc });
+
+    // Minor static boulders & moss merged into Center static geometry
+    for (const [rx, rz, sc] of [
+      [-14.5, -14.5, 1.0],
+      [14.5, -14.5, 0.95],
+      [-14.5, 14.5, 0.98],
+      [14.5, 14.5, 1.05],
+    ]) {
+      world.addProp({ islandIdx: centerIdx, kind: 'rock', x: rx, y: 1, z: rz, rotY: rx + rz, scale: sc });
     }
     for (const [mx, mz] of [
-      [-18, -11],
-      [18, 11],
-      [-11, 18],
-      [11, -18],
-      [-29, -20],
-      [29, 20],
-      [-20, 29],
-      [20, -29],
-      [-8, -14],
-      [8, 14],
+      [-12, -6],
+      [12, 6],
+      [-6, 12],
+      [6, -12],
+      [-17, -14],
+      [17, 14],
     ]) {
-      world.addProp({ kind: 'moss', x: mx, y: 1.01, z: mz, rotY: (mx + mz) * 0.4, scale: 1.0 });
+      world.addProp({ islandIdx: centerIdx, kind: 'moss', x: mx, y: 1.01, z: mz, rotY: (mx + mz) * 0.4, scale: 0.9 });
     }
   }
 
-  // 2. Four 14x14 Diamond Islands at (±74, ±74)
+  // 2. Four 10x10 Diamond Islands at (±42, ±42)
   for (let i = 0; i < DIAMOND_ISLANDS.length; i++) {
     const dia = DIAMOND_ISLANDS[i];
     const slabs: TerrainSlab[] = [
       { minX: dia.x - DIAMOND_HALF, minY: 0, minZ: dia.z - DIAMOND_HALF, maxX: dia.x + DIAMOND_HALF, maxY: 1, maxZ: dia.z + DIAMOND_HALF, type: 'stone', role: 'top' },
-      { minX: dia.x - 6, minY: -2, minZ: dia.z - 6, maxX: dia.x + 6, maxY: 0, maxZ: dia.z + 6, type: 'dirt', role: 'underside' },
-      { minX: dia.x - 4, minY: -5, minZ: dia.z - 4, maxX: dia.x + 4, maxY: -2, maxZ: dia.z + 4, type: 'stone', role: 'underside' },
-      { minX: dia.x - 2, minY: -8, minZ: dia.z - 2, maxX: dia.x + 2, maxY: -5, maxZ: dia.z + 2, type: 'deepslate', role: 'underside' },
+      { minX: dia.x - 4, minY: -2, minZ: dia.z - 4, maxX: dia.x + 4, maxY: 0, maxZ: dia.z + 4, type: 'dirt', role: 'underside' },
+      { minX: dia.x - 2, minY: -5, minZ: dia.z - 2, maxX: dia.x + 2, maxY: -2, maxZ: dia.z + 2, type: 'deepslate', role: 'underside' },
       { minX: dia.x - 1, minY: 0, minZ: dia.z - 1, maxX: dia.x + 2, maxY: 1, maxZ: dia.z + 2, type: 'diamond_block', role: 'pad' },
-      { minX: dia.x, minY: 1, minZ: dia.z, maxX: dia.x + 1, maxY: 4.5, maxZ: dia.z + 1, type: 'diamond_block', role: 'beacon' },
+      { minX: dia.x, minY: 1, minZ: dia.z, maxX: dia.x + 1, maxY: 3.6, maxZ: dia.z + 1, type: 'diamond_block', role: 'beacon' },
     ];
     for (const [ox, oz] of [
-      [-5, -5],
-      [4, -5],
-      [-5, 4],
-      [4, 4],
+      [-3.5, -3.5],
+      [3.5, -3.5],
+      [-3.5, 3.5],
+      [3.5, 3.5],
     ]) {
-      slabs.push({ minX: dia.x + ox, minY: 1, minZ: dia.z + oz, maxX: dia.x + ox + 1, maxY: 3, maxZ: dia.z + oz + 1, type: 'deepslate', role: 'pillar' });
-      slabs.push({ minX: dia.x + ox, minY: 3, minZ: dia.z + oz, maxX: dia.x + ox + 1, maxY: 3.4, maxZ: dia.z + oz + 1, type: 'gold_block', role: 'trim' });
-      slabs.push({ minX: dia.x + ox, minY: 3.4, minZ: dia.z + oz, maxX: dia.x + ox + 1, maxY: 4.2, maxZ: dia.z + oz + 1, type: 'lantern', role: 'beacon' });
+      slabs.push({ minX: dia.x + ox - 0.4, minY: 1, minZ: dia.z + oz - 0.4, maxX: dia.x + ox + 0.4, maxY: 2.6, maxZ: dia.z + oz + 0.4, type: 'deepslate', role: 'pillar' });
+      slabs.push({ minX: dia.x + ox - 0.45, minY: 2.6, minZ: dia.z + oz - 0.45, maxX: dia.x + ox + 0.45, maxY: 2.95, maxZ: dia.z + oz + 0.45, type: 'gold_block', role: 'trim' });
+      slabs.push({ minX: dia.x + ox - 0.3, minY: 2.95, minZ: dia.z + oz - 0.3, maxX: dia.x + ox + 0.3, maxY: 3.5, maxZ: dia.z + oz + 0.3, type: 'lantern', role: 'beacon' });
     }
+    world.addShadowDecal({ x: dia.x + 0.5, y: 1.02, z: dia.z + 0.5, sx: 2.6, sz: 2.6 });
+    world.addLandmark({
+      kind: 'shrine',
+      x: dia.x + 0.5,
+      y: 1,
+      z: dia.z + 0.5,
+      rotY: 0,
+      scale: 0.9,
+      bbW: 2.8,
+      bbH: 4.5,
+      crystalHex: 0x38bdf8,
+    });
     world.addIslandCollider(finalizeIslandBounds(`diamond_${i}`, 'diamond', dia.x, dia.z, slabs));
   }
 
-  // 3. Four 44x44 Base Islands at 120 blocks distance (W/E/N/S) with full Bedwars base structures
+  // 3. Four 26x26 Base Islands at 68 blocks distance (W/E/N/S) with compact Bedwars structures
   for (const tid of TEAM_ORDER) {
     const cfg = TEAM_CONFIGS[tid];
     const cx = cfg.islandCenter.x;
@@ -894,13 +935,12 @@ export function generateBedWarsWorld(world: VoxelWorld) {
     const szDir = fxDir;
 
     const slabs: TerrainSlab[] = [
-      // 44x44 grass top slab
+      // 26x26 grass top slab
       { minX: cx - BASE_HALF, minY: 0, minZ: cz - BASE_HALF, maxX: cx + BASE_HALF, maxY: 1, maxZ: cz + BASE_HALF, type: 'grass', role: 'top' },
       // Stepped underside layers
-      { minX: cx - 20, minY: -2, minZ: cz - 20, maxX: cx + 20, maxY: 0, maxZ: cz + 20, type: 'dirt', role: 'underside' },
-      { minX: cx - 16, minY: -5, minZ: cz - 16, maxX: cx + 16, maxY: -2, maxZ: cz + 16, type: 'stone', role: 'underside' },
-      { minX: cx - 11, minY: -9, minZ: cz - 11, maxX: cx + 11, maxY: -5, maxZ: cz + 11, type: 'deepslate', role: 'underside' },
-      { minX: cx - 5, minY: -12, minZ: cz - 5, maxX: cx + 5, maxY: -9, maxZ: cz + 5, type: 'deepslate', role: 'underside' },
+      { minX: cx - 12, minY: -2, minZ: cz - 12, maxX: cx + 12, maxY: 0, maxZ: cz + 12, type: 'dirt', role: 'underside' },
+      { minX: cx - 9, minY: -5, minZ: cz - 9, maxX: cx + 9, maxY: -2, maxZ: cz + 9, type: 'stone', role: 'underside' },
+      { minX: cx - 5, minY: -8, minZ: cz - 5, maxX: cx + 5, maxY: -5, maxZ: cz + 5, type: 'deepslate', role: 'underside' },
     ];
 
     const toWorldXZ = (along: number, side: number): [number, number] => [
@@ -908,7 +948,6 @@ export function generateBedWarsWorld(world: VoxelWorld) {
       cz + fzDir * along + szDir * side,
     ];
 
-    // Helper to push an oriented slab relative to island center (along bridgeDir, sideDir)
     const pushLocalSlab = (
       alongMin: number,
       alongMax: number,
@@ -934,167 +973,186 @@ export function generateBedWarsWorld(world: VoxelWorld) {
     };
 
     // Main central stone courtyard walkway
-    pushLocalSlab(-12, 22, -3.5, 3.5, 0, 1, 'stone', 'pad');
+    pushLocalSlab(-9, 13, -2.5, 2.5, 0, 1, 'stone', 'pad');
 
     // Spawn ring / pad with team wool + gold outer trim border (keeps spawnPos y=1..2 clear)
-    pushLocalSlab(-5, 1, -3, 3, 0, 1, cfg.woolBlock, 'pad');
-    pushLocalSlab(-6, -5, -4, 4, 0, 1, 'gold_block', 'pad');
-    pushLocalSlab(1, 2, -4, 4, 0, 1, 'gold_block', 'pad');
-    pushLocalSlab(-5, 1, -4, -3, 0, 1, 'gold_block', 'pad');
-    pushLocalSlab(-5, 1, 3, 4, 0, 1, 'gold_block', 'pad');
+    pushLocalSlab(-4, 0, -2, 2, 0, 1, cfg.woolBlock, 'pad');
+    pushLocalSlab(-5, -4, -3, 3, 0, 1, 'gold_block', 'pad');
+    pushLocalSlab(0, 1, -3, 3, 0, 1, 'gold_block', 'pad');
+    pushLocalSlab(-4, 0, -3, -2, 0, 1, 'gold_block', 'pad');
+    pushLocalSlab(-4, 0, 2, 3, 0, 1, 'gold_block', 'pad');
 
-    // Bed platform pad (planks) + Bed Bunker (4 corner posts, low guard walls, overhead frame canopy & gold trim)
+    // Bed platform pad (planks) + Bed Bunker canopy (4 pillars, low guard curbs, overhead team trim)
     const bx = Math.floor(cfg.bedPos.x);
     const bz = Math.floor(cfg.bedPos.z);
-    slabs.push({ minX: bx - 2, minY: 0, minZ: bz - 2, maxX: bx + 3, maxY: 1, maxZ: bz + 3, type: 'planks', role: 'pad' });
+    slabs.push({ minX: bx - 1, minY: 0, minZ: bz - 1, maxX: bx + 2, maxY: 1, maxZ: bz + 2, type: 'planks', role: 'pad' });
+    world.addShadowDecal({ x: cfg.bedPos.x + cfg.bedPos.dx * 0.5, y: 1.02, z: cfg.bedPos.z + cfg.bedPos.dz * 0.5, sx: 2.2, sz: 2.2 });
 
-    // Bed bunker frame in local coords around along=+8, side=0
     for (const [a1, a2] of [
-      [5, 6],
-      [10, 11],
+      [2.6, 3.4],
+      [6.4, 7.2],
     ]) {
       for (const [s1, s2] of [
-        [-3, -2],
-        [2, 3],
+        [-2.6, -1.8],
+        [1.8, 2.6],
       ]) {
-        pushLocalSlab(a1, a2, s1, s2, 1, 3.4, 'stone', 'pillar');
-        pushLocalSlab(a1, a2, s1, s2, 3.4, 3.8, 'gold_block', 'trim');
+        pushLocalSlab(a1, a2, s1, s2, 1, 3.2, 'stone', 'pillar');
+        pushLocalSlab(a1, a2, s1, s2, 3.2, 3.55, 'gold_block', 'trim');
+        const [px, pz] = toWorldXZ((a1 + a2) * 0.5, (s1 + s2) * 0.5);
+        world.addShadowDecal({ x: px, y: 1.02, z: pz, sx: 1.4, sz: 1.4 });
       }
     }
-    // Low bed corner guard curbs (leaves center walkways open to break/defend bed)
-    pushLocalSlab(5, 6, -2, -1, 1, 1.8, 'planks', 'trim');
-    pushLocalSlab(5, 6, 1, 2, 1, 1.8, 'planks', 'trim');
-    pushLocalSlab(10, 11, -2, -1, 1, 1.8, 'planks', 'trim');
-    pushLocalSlab(10, 11, 1, 2, 1, 1.8, 'planks', 'trim');
-    // Overhead bed bunker canopy frame + team-colored trim
-    pushLocalSlab(5, 11, -3, -2, 3.8, 4.3, cfg.woolBlock, 'trim');
-    pushLocalSlab(5, 11, 2, 3, 3.8, 4.3, cfg.woolBlock, 'trim');
-    pushLocalSlab(5, 6, -2, 2, 3.8, 4.3, 'planks', 'trim');
-    pushLocalSlab(10, 11, -2, 2, 3.8, 4.3, 'planks', 'trim');
-    pushLocalSlab(6.5, 9.5, -2, 2, 4.1, 4.5, cfg.woolBlock, 'trim');
+    pushLocalSlab(2.6, 3.4, -1.8, -1.0, 1, 1.7, 'planks', 'trim');
+    pushLocalSlab(2.6, 3.4, 1.0, 1.8, 1, 1.7, 'planks', 'trim');
+    pushLocalSlab(6.4, 7.2, -1.8, -1.0, 1, 1.7, 'planks', 'trim');
+    pushLocalSlab(6.4, 7.2, 1.0, 1.8, 1, 1.7, 'planks', 'trim');
+    pushLocalSlab(2.6, 7.2, -2.6, -1.8, 3.55, 4.0, cfg.woolBlock, 'trim');
+    pushLocalSlab(2.6, 7.2, 1.8, 2.6, 3.55, 4.0, cfg.woolBlock, 'trim');
+    pushLocalSlab(2.6, 3.4, -1.8, 1.8, 3.55, 4.0, 'planks', 'trim');
+    pushLocalSlab(6.4, 7.2, -1.8, 1.8, 3.55, 4.0, 'planks', 'trim');
+    pushLocalSlab(3.8, 6.0, -1.6, 1.6, 3.85, 4.2, cfg.woolBlock, 'trim');
 
     // Team bed (2 breakable voxels stored directly in world.blocks)
     world.set(cfg.bedPos.x, cfg.bedPos.y, cfg.bedPos.z, cfg.bedBlock, false, tid);
     world.set(cfg.bedPos.x + cfg.bedPos.dx, cfg.bedPos.y, cfg.bedPos.z + cfg.bedPos.dz, cfg.bedBlock, false, tid);
 
-    // Generator Pit around forgePos (recessed/curbed stone rim + forge_plate apron + gold_block center + rear arch)
+    // Generator Pit around forgePos (along = -8)
     const fgx = Math.floor(cfg.forgePos.x);
     const fgz = Math.floor(cfg.forgePos.z);
-    slabs.push({ minX: fgx - 2, minY: 0, minZ: fgz - 2, maxX: fgx + 3, maxY: 1, maxZ: fgz + 3, type: 'forge_plate', role: 'pad' });
+    slabs.push({ minX: fgx - 1, minY: 0, minZ: fgz - 1, maxX: fgx + 2, maxY: 1, maxZ: fgz + 2, type: 'forge_plate', role: 'pad' });
     slabs.push({ minX: fgx, minY: 0, minZ: fgz, maxX: fgx + 1, maxY: 1, maxZ: fgz + 1, type: 'gold_block', role: 'pad' });
-    pushLocalSlab(-17, -12, -3.5, -2.5, 1, 1.7, 'stone', 'trim');
-    pushLocalSlab(-17, -12, 2.5, 3.5, 1, 1.7, 'stone', 'trim');
-    pushLocalSlab(-17, -16, -2.5, 2.5, 1, 1.7, 'deepslate', 'trim');
-    // Rear Forge Hangar Arch behind pit
-    pushLocalSlab(-20, -18, -7, -4.5, 1, 7.5, 'deepslate', 'pillar');
-    pushLocalSlab(-20, -18, 4.5, 7, 1, 7.5, 'deepslate', 'pillar');
-    pushLocalSlab(-20, -17.5, -7, 7, 7.5, 8.4, cfg.woolBlock, 'trim');
-    pushLocalSlab(-19.8, -17.7, -5, 5, 8.4, 8.9, 'gold_block', 'trim');
+    pushLocalSlab(-9.8, -6.5, -2.6, -1.8, 1, 1.6, 'stone', 'trim');
+    pushLocalSlab(-9.8, -6.5, 1.8, 2.6, 1, 1.6, 'stone', 'trim');
+    pushLocalSlab(-9.8, -9.0, -1.8, 1.8, 1, 1.6, 'deepslate', 'trim');
+    // Rear Forge Arch behind pit
+    pushLocalSlab(-12.2, -10.8, -4.5, -2.8, 1, 5.4, 'deepslate', 'pillar');
+    pushLocalSlab(-12.2, -10.8, 2.8, 4.5, 1, 5.4, 'deepslate', 'pillar');
+    pushLocalSlab(-12.2, -10.6, -4.5, 4.5, 5.4, 6.1, cfg.woolBlock, 'trim');
+    pushLocalSlab(-12.0, -10.8, -3.5, 3.5, 6.1, 6.5, 'gold_block', 'trim');
 
-    // Item Shop Stall behind shopNpcPos (along = -3, side = +12)
-    pushLocalSlab(-6.5, 0.5, 13.5, 18.5, 0, 1, 'stone', 'pad');
-    pushLocalSlab(-6, 0, 13.5, 14.5, 1, 1.85, 'planks', 'trim'); // wooden stall counter
-    pushLocalSlab(-6, -5.2, 13.6, 14.4, 1, 3.8, 'wood_log', 'pillar');
-    pushLocalSlab(-0.8, 0, 13.6, 14.4, 1, 3.8, 'wood_log', 'pillar');
-    pushLocalSlab(-6, -5.2, 17.6, 18.4, 1, 3.8, 'wood_log', 'pillar');
-    pushLocalSlab(-0.8, 0, 17.6, 18.4, 1, 3.8, 'wood_log', 'pillar');
-    pushLocalSlab(-6.5, 0.5, 13.2, 18.8, 3.8, 4.3, cfg.woolBlock, 'trim'); // market canopy roof
-    pushLocalSlab(-5.5, -0.5, 13.2, 18.8, 4.3, 4.6, 'gold_block', 'trim'); // old-money gold roof trim
-    pushLocalSlab(-3.4, -2.6, 13.7, 14.3, 3.3, 3.8, 'lantern', 'beacon'); // hanging booth lantern
-    // Blocky shopkeeper mannequin behind the counter
-    pushLocalSlab(-3.4, -2.6, 15.6, 16.4, 1, 2.2, 'deepslate', 'pillar');
-    pushLocalSlab(-3.4, -2.6, 15.6, 16.4, 2.2, 2.75, 'gold_block', 'trim');
+    // Item Shop Stall behind shopNpcPos (along = -2, side = +7)
+    pushLocalSlab(-4.8, 0.8, 8.2, 12.2, 0, 1, 'stone', 'pad');
+    pushLocalSlab(-4.4, 0.4, 8.2, 9.0, 1, 1.8, 'planks', 'trim'); // wooden stall counter
+    pushLocalSlab(-4.4, -3.7, 8.3, 9.0, 1, 3.6, 'wood_log', 'pillar');
+    pushLocalSlab(-0.3, 0.4, 8.3, 9.0, 1, 3.6, 'wood_log', 'pillar');
+    pushLocalSlab(-4.4, -3.7, 11.4, 12.1, 1, 3.6, 'wood_log', 'pillar');
+    pushLocalSlab(-0.3, 0.4, 11.4, 12.1, 1, 3.6, 'wood_log', 'pillar');
+    pushLocalSlab(-4.8, 0.8, 8.0, 12.4, 3.6, 4.05, cfg.woolBlock, 'trim');
+    pushLocalSlab(-4.2, 0.2, 8.0, 12.4, 4.05, 4.3, 'gold_block', 'trim');
+    pushLocalSlab(-2.3, -1.7, 8.4, 9.0, 3.15, 3.6, 'lantern', 'beacon');
+    // Blocky shopkeeper silhouette behind counter
+    pushLocalSlab(-2.3, -1.7, 10.0, 10.7, 1, 2.1, 'deepslate', 'pillar');
+    pushLocalSlab(-2.3, -1.7, 10.0, 10.7, 2.1, 2.55, 'gold_block', 'trim');
 
-    // Upgrade / Team Chest Area behind upgradeNpcPos (along = -3, side = -12)
-    pushLocalSlab(-6.5, 0.5, -18.5, -13.5, 1, 1.25, 'stone', 'dais');
-    pushLocalSlab(-6.5, 0.5, -18.5, -17.5, 1.25, 3.1, 'deepslate', 'pillar');
-    pushLocalSlab(-6.5, 0.5, -18.5, -17.5, 3.1, 3.5, 'gold_block', 'trim');
-    const [ch1x, ch1z] = toWorldXZ(-4.5, -15.5);
-    const [ch2x, ch2z] = toWorldXZ(-1.5, -15.5);
+    // Upgrade / Team Chest Area behind upgradeNpcPos (along = -2, side = -7)
+    pushLocalSlab(-4.8, 0.8, -12.2, -8.2, 1, 1.2, 'stone', 'dais');
+    pushLocalSlab(-4.8, 0.8, -12.2, -11.4, 1.2, 2.8, 'deepslate', 'pillar');
+    pushLocalSlab(-4.8, 0.8, -12.2, -11.4, 2.8, 3.15, 'gold_block', 'trim');
+
+    // Bridge Launch Pad facing Center + Gatehouse Archway (LOD) + Banner Posts
+    pushLocalSlab(10, 11.8, -4.4, -2.6, 1, 5.6, 'deepslate', 'collider');
+    pushLocalSlab(10, 11.8, 2.6, 4.4, 1, 5.6, 'deepslate', 'collider');
+    const [gx, gz] = toWorldXZ(10.9, 0);
+    world.addLandmark({ kind: 'archway', x: gx, y: 1, z: gz, rotY: Math.atan2(sxDir, szDir), scale: 1.0, bbW: 7.4, bbH: 5.6 });
+    const [gp1x, gp1z] = toWorldXZ(10.9, -3.5);
+    const [gp2x, gp2z] = toWorldXZ(10.9, 3.5);
+    world.addShadowDecal({ x: gp1x, y: 1.02, z: gp1z, sx: 2.2, sz: 2.2 });
+    world.addShadowDecal({ x: gp2x, y: 1.02, z: gp2z, sx: 2.2, sz: 2.2 });
+
+    // Launch deck extending slightly toward center + wool side trim
+    pushLocalSlab(13, 16, -2, 2, 0, 1, 'planks', 'pad');
+    pushLocalSlab(13, 16, -2.5, -2, 0, 1, cfg.woolBlock, 'pad');
+    pushLocalSlab(13, 16, 2, 2.5, 0, 1, cfg.woolBlock, 'pad');
+
+    // Outer Rim Parapets along 26x26 edges (leaving 7-block bridge opening at side=-3.5..3.5 on along=+12..13)
+    pushLocalSlab(12, 13, -10, -3.5, 1, 1.8, 'stone', 'trim');
+    pushLocalSlab(12, 13, 3.5, 10, 1, 1.8, 'stone', 'trim');
+    pushLocalSlab(-13, -12, -10, 10, 1, 1.8, 'stone', 'trim');
+    pushLocalSlab(-10, 10, -13, -12, 1, 1.8, 'stone', 'trim');
+    pushLocalSlab(-10, 10, 12, 13, 1, 1.8, 'stone', 'trim');
+
+    // 4 Corner Watchtowers (Near 3D <-> 2-triangle Billboard LOD + shadow decals)
+    for (const [al, sd] of [
+      [-11, -11],
+      [11, -11],
+      [-11, 11],
+      [11, 11],
+    ]) {
+      pushLocalSlab(al - 1.3, al + 1.3, sd - 1.3, sd + 1.3, 1, 5.8, 'deepslate', 'collider');
+      const [wx, wz] = toWorldXZ(al, sd);
+      world.addLandmark({
+        kind: 'watchtower',
+        x: wx,
+        y: 1,
+        z: wz,
+        rotY: Math.atan2(fxDir, fzDir),
+        scale: 0.92,
+        bbW: 3.1,
+        bbH: 6.1,
+        colorHex: cfg.hexInt,
+      });
+      world.addShadowDecal({ x: wx, y: 1.02, z: wz, sx: 3.4, sz: 3.4 });
+    }
+
+    // 2 Stylized Trees per Base (Near 3D <-> 2-triangle Billboard LOD + shadow decals)
+    for (const [ta, ts, sc] of [
+      [5.5, -9, 0.9],
+      [5.5, 9, 0.95],
+    ]) {
+      const [tx, tz] = toWorldXZ(ta, ts);
+      world.addLandmark({ kind: 'tree', x: tx, y: 1, z: tz, rotY: ta + ts, scale: sc, bbW: 2.9 * sc, bbH: 4.5 * sc });
+      world.addShadowDecal({ x: tx, y: 1.02, z: tz, sx: 2.5 * sc, sz: 2.5 * sc });
+    }
+
+    // Distant Base Silhouette Billboard (shown at 82–128 units across void when distant)
+    world.addLandmark({
+      kind: 'base',
+      x: cx,
+      y: 0,
+      z: cz,
+      rotY: 0,
+      scale: 1.0,
+      bbW: 28,
+      bbH: 17,
+      colorHex: cfg.hexInt,
+    });
+
+    const baseIdx = world.addIslandCollider(finalizeIslandBounds(`base_${tid}`, 'base', cx, cz, slabs, tid));
+
+    // Static minor props merged directly into this base's single mesh (zero extra draw calls)
+    const [ch1x, ch1z] = toWorldXZ(-3.2, -9.8);
+    const [ch2x, ch2z] = toWorldXZ(-0.8, -9.8);
     const chestRot = Math.atan2(sxDir, szDir);
-    world.addProp({ kind: 'chest', x: ch1x, y: 1.25, z: ch1z, rotY: chestRot, scale: 1.0 });
-    world.addProp({ kind: 'chest', x: ch2x, y: 1.25, z: ch2z, rotY: chestRot, scale: 1.0 });
+    world.addProp({ islandIdx: baseIdx, kind: 'chest', x: ch1x, y: 1.2, z: ch1z, rotY: chestRot, scale: 0.95 });
+    world.addProp({ islandIdx: baseIdx, kind: 'chest', x: ch2x, y: 1.2, z: ch2z, rotY: chestRot, scale: 0.95 });
 
-    // Bridge Launch Pad facing Center + Gatehouse Pillars + Banner Posts
-    pushLocalSlab(18, 20, -6, -4, 1, 7.2, 'deepslate', 'pillar');
-    pushLocalSlab(18, 20, 4, 6, 1, 7.2, 'deepslate', 'pillar');
-    pushLocalSlab(18, 20, -6, 6, 7.2, 8.1, cfg.woolBlock, 'trim');
-    pushLocalSlab(18, 20, -4, 4, 8.1, 8.5, 'gold_block', 'trim');
-    pushLocalSlab(22, 28, -2, 2, 0, 1, 'planks', 'pad'); // bridge launch deck
-    pushLocalSlab(22, 28, -2.5, -2, 0, 1, cfg.woolBlock, 'pad');
-    pushLocalSlab(22, 28, 2, 2.5, 0, 1, cfg.woolBlock, 'pad');
-    for (const sSide of [-4.2, 4.2]) {
-      const [bxPos, bzPos] = toWorldXZ(21.4, sSide);
+    for (const sSide of [-3.2, 3.2]) {
+      const [bxPos, bzPos] = toWorldXZ(12.2, sSide);
       world.addProp({
+        islandIdx: baseIdx,
         kind: 'banner',
         x: bxPos,
         y: 1.0,
         z: bzPos,
         rotY: Math.atan2(fxDir, fzDir),
-        scale: 1.0,
+        scale: 0.95,
         colorHex: cfg.hexInt,
       });
     }
 
-    // Outer Rim Parapets along 44x44 edges (leaving wide 10-block bridge opening at side=-5..5 on along=+21..22)
-    pushLocalSlab(21, 22, -17, -5, 1, 2.0, 'stone', 'trim');
-    pushLocalSlab(21, 22, 5, 17, 1, 2.0, 'stone', 'trim');
-    pushLocalSlab(-22, -21, -17, 17, 1, 2.0, 'stone', 'trim');
-    pushLocalSlab(-17, 17, -22, -21, 1, 2.0, 'stone', 'trim');
-    pushLocalSlab(-17, 17, 21, 22, 1, 2.0, 'stone', 'trim');
-
-    // 4 Corner Watchtowers with Gold Trim, Lanterns & Team Banners
-    for (const [al1, al2] of [
-      [-20, -17],
-      [17, 20],
-    ]) {
-      for (const [sd1, sd2] of [
-        [-20, -17],
-        [17, 20],
-      ]) {
-        pushLocalSlab(al1, al2, sd1, sd2, 1, 6.5, 'deepslate', 'pillar');
-        pushLocalSlab(al1 - 0.2, al2 + 0.2, sd1 - 0.2, sd2 + 0.2, 6.5, 7.6, cfg.woolBlock, 'trim');
-        pushLocalSlab(al1 - 0.2, al2 + 0.2, sd1 - 0.2, sd2 + 0.2, 7.6, 8.1, 'gold_block', 'trim');
-        pushLocalSlab(al1 + 0.8, al2 - 0.8, sd1 + 0.8, sd2 - 0.8, 8.1, 9.0, 'lantern', 'beacon');
-        const [bnx, bnz] = toWorldXZ((al1 + al2) * 0.5, (sd1 + sd2) * 0.5);
-        world.addProp({
-          kind: 'banner',
-          x: bnx,
-          y: 8.1,
-          z: bnz,
-          rotY: Math.atan2(fxDir, fzDir),
-          scale: 0.9,
-          colorHex: cfg.hexInt,
-        });
-      }
-    }
-
-    // Stylized Base Trees, Rocks & Moss Patches
-    for (const [ta, ts, sc] of [
-      [10, -14, 0.95],
-      [10, 14, 1.0],
-    ]) {
-      const [tx, tz] = toWorldXZ(ta, ts);
-      world.addProp({ kind: 'tree', x: tx, y: 1, z: tz, rotY: ta + ts, scale: sc });
-    }
     for (const [ra, rs, sc] of [
-      [2, 15, 0.95],
-      [3, -15, 1.05],
-      [-13, 11, 0.9],
+      [-8, 6.2, 0.88],
+      [-8, -6.2, 0.92],
     ]) {
       const [rx, rz] = toWorldXZ(ra, rs);
-      world.addProp({ kind: 'rock', x: rx, y: 1, z: rz, rotY: ra * 0.7, scale: sc });
+      world.addProp({ islandIdx: baseIdx, kind: 'rock', x: rx, y: 1, z: rz, rotY: ra * 0.7, scale: sc });
     }
     for (const [ma, ms] of [
-      [14, -8],
-      [14, 8],
-      [-9, -10],
-      [-9, 10],
+      [8.5, -5.5],
+      [8.5, 5.5],
     ]) {
       const [mx, mz] = toWorldXZ(ma, ms);
-      world.addProp({ kind: 'moss', x: mx, y: 1.01, z: mz, rotY: ma * 0.5, scale: 0.9 });
+      world.addProp({ islandIdx: baseIdx, kind: 'moss', x: mx, y: 1.01, z: mz, rotY: ma * 0.5, scale: 0.85 });
     }
-
-    world.addIslandCollider(finalizeIslandBounds(`base_${tid}`, 'base', cx, cz, slabs, tid));
   }
 }

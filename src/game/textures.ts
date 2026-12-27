@@ -87,6 +87,8 @@ function drawNoisyBlock(
   }
 }
 
+export type BillboardKind = 'watchtower' | 'tree' | 'archway' | 'shrine' | 'base';
+
 export interface MaterialBank {
   blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]>;
   textures: Record<string, THREE.CanvasTexture>;
@@ -94,6 +96,8 @@ export interface MaterialBank {
   tiledVertexMat: THREE.MeshLambertMaterial;
   emissiveVertexMat: THREE.MeshBasicMaterial;
   contactShadowTex: THREE.CanvasTexture;
+  shadowDecalMat: THREE.MeshBasicMaterial;
+  billboardMats: Record<BillboardKind, THREE.MeshBasicMaterial>;
   makeTiledMaterial: (texKey: string, repeatX: number, repeatY: number) => THREE.MeshLambertMaterial;
   dispose: () => void;
 }
@@ -115,14 +119,23 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     return mat;
   };
 
-  // 16x16 Grass top
+  // 16x16 Grass top with pixel turf tufts & subtle tile groove trim
   const gTop = makeCanvas(16);
-  drawNoisyBlock(gTop.ctx, [86, 174, 72], 24, 11, 0.08);
+  drawNoisyBlock(gTop.ctx, [86, 174, 72], 24, 11, 0.1);
   const rG = seededRand(13);
-  for (let i = 0; i < 16; i++) {
-    gTop.ctx.fillStyle = rG() > 0.45 ? '#7ed960' : '#4a993d';
-    gTop.ctx.fillRect(Math.floor(rG() * 14) + 1, Math.floor(rG() * 14) + 1, 1, 1);
+  for (let i = 0; i < 22; i++) {
+    gTop.ctx.fillStyle = rG() > 0.42 ? '#84e064' : '#418f36';
+    const gx = Math.floor(rG() * 14) + 1;
+    const gy = Math.floor(rG() * 14) + 1;
+    gTop.ctx.fillRect(gx, gy, 1, 1);
+    if (i % 4 === 0 && gy > 1) {
+      gTop.ctx.fillStyle = '#6ad152';
+      gTop.ctx.fillRect(gx, gy - 1, 1, 1);
+    }
   }
+  gTop.ctx.fillStyle = 'rgba(20, 48, 20, 0.14)';
+  gTop.ctx.fillRect(0, 15, 16, 1);
+  gTop.ctx.fillRect(15, 0, 1, 16);
   const grassTopTex = trackTex(gTop.canvas);
 
   // 16x16 Dirt
@@ -213,15 +226,17 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   }
   const obsidianTex = trackTex(obsidian.canvas);
 
-  // 16x16 Neutral tintable block texture for single InstancedMesh placed blocks
+  // 16x16 Neutral tintable block texture with crisp pixel groove/bevel trim for merged vertex-color geometry
   const neutralBlock = makeCanvas(16);
-  drawNoisyBlock(neutralBlock.ctx, [232, 232, 232], 14, 111, 0.16, true);
-  neutralBlock.ctx.fillStyle = 'rgba(255,255,255,0.22)';
-  neutralBlock.ctx.fillRect(2, 2, 12, 1);
-  neutralBlock.ctx.fillRect(2, 2, 1, 12);
+  drawNoisyBlock(neutralBlock.ctx, [234, 234, 234], 15, 111, 0.18, true);
+  neutralBlock.ctx.fillStyle = 'rgba(255,255,255,0.24)';
+  neutralBlock.ctx.fillRect(1, 1, 14, 1);
+  neutralBlock.ctx.fillRect(1, 1, 1, 14);
   neutralBlock.ctx.fillStyle = 'rgba(0,0,0,0.22)';
-  neutralBlock.ctx.fillRect(2, 13, 12, 1);
-  neutralBlock.ctx.fillRect(13, 2, 1, 12);
+  neutralBlock.ctx.fillRect(0, 7, 16, 1);
+  neutralBlock.ctx.fillRect(7, 0, 1, 16);
+  neutralBlock.ctx.fillRect(2, 14, 12, 1);
+  neutralBlock.ctx.fillRect(14, 2, 1, 12);
   const neutralBlockTex = trackTex(neutralBlock.canvas);
 
   // 16x16 Team wools
@@ -418,6 +433,174 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     return mat;
   };
 
+  const shadowDecalMat = new THREE.MeshBasicMaterial({
+    map: contactShadowTex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.48,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  createdMaterials.push(shadowDecalMat);
+
+  // Pre-rendered 2D pixel-art billboard impostor sprites (NearestFilter, generateMipmaps=false)
+  const makeBillboardTex = (w: number, h: number, paint: (ctx: CanvasRenderingContext2D) => void) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.imageSmoothingEnabled = false;
+    paint(ctx);
+    const tex = new THREE.CanvasTexture(c);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    createdTextures.push(tex);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      alphaTest: 0.45,
+      transparent: false,
+      side: THREE.FrontSide,
+    });
+    createdMaterials.push(mat);
+    return mat;
+  };
+
+  // 1. Watchtower pixel-art sprite (48x64)
+  const watchtowerBbMat = makeBillboardTex(48, 64, (ctx) => {
+    ctx.fillStyle = '#1e2532';
+    ctx.fillRect(14, 16, 20, 48); // dark outline
+    ctx.fillStyle = '#384254';
+    ctx.fillRect(15, 18, 18, 46); // deepslate tower body
+    ctx.fillStyle = '#4b576d';
+    ctx.fillRect(16, 18, 6, 46); // left sunlit edge
+    ctx.fillStyle = '#242c3a';
+    for (let y = 24; y < 62; y += 6) ctx.fillRect(15, y, 18, 1); // brick seams
+    // Crown collar & gold Old-Money trim
+    ctx.fillStyle = '#9ca8ba';
+    ctx.fillRect(11, 13, 26, 6);
+    ctx.fillStyle = '#e5b235';
+    ctx.fillRect(11, 10, 26, 4);
+    ctx.fillStyle = '#fff099';
+    ctx.fillRect(13, 10, 12, 2);
+    // Glowing beacon lantern
+    ctx.fillStyle = '#2d3340';
+    ctx.fillRect(19, 2, 10, 8);
+    ctx.fillStyle = '#ffcb6b';
+    ctx.fillRect(20, 3, 8, 6);
+    ctx.fillStyle = '#fff7d6';
+    ctx.fillRect(22, 4, 4, 4);
+  });
+
+  // 2. Blocky stylized oak tree sprite (48x56)
+  const treeBbMat = makeBillboardTex(48, 56, (ctx) => {
+    // Trunk + root flare
+    ctx.fillStyle = '#4b311c';
+    ctx.fillRect(20, 30, 8, 26);
+    ctx.fillRect(17, 50, 14, 6);
+    ctx.fillStyle = '#734d2e';
+    ctx.fillRect(21, 30, 3, 25);
+    // 3 layered blocky canopy tiers
+    ctx.fillStyle = '#1f5a28';
+    ctx.fillRect(7, 20, 34, 15);
+    ctx.fillStyle = '#2f7d3a';
+    ctx.fillRect(8, 21, 30, 12);
+    ctx.fillStyle = '#388e43';
+    ctx.fillRect(11, 11, 26, 13);
+    ctx.fillStyle = '#4ea854';
+    ctx.fillRect(12, 12, 18, 9);
+    ctx.fillStyle = '#62c464';
+    ctx.fillRect(16, 4, 16, 9);
+    ctx.fillStyle = '#85df7c';
+    ctx.fillRect(18, 5, 8, 4);
+  });
+
+  // 3. Ruined archway monument sprite (48x48)
+  const archwayBbMat = makeBillboardTex(48, 48, (ctx) => {
+    // Left & right stone/cobble columns
+    ctx.fillStyle = '#4a5568';
+    ctx.fillRect(5, 10, 10, 38);
+    ctx.fillRect(33, 12, 10, 36);
+    ctx.fillStyle = '#7e8a9c';
+    ctx.fillRect(6, 10, 8, 38);
+    ctx.fillRect(34, 13, 8, 35);
+    // Broken stepped top lintels & gold keystone
+    ctx.fillStyle = '#384254';
+    ctx.fillRect(4, 5, 20, 6);
+    ctx.fillStyle = '#677487';
+    ctx.fillRect(24, 7, 20, 6);
+    ctx.fillStyle = '#e5b235';
+    ctx.fillRect(18, 4, 12, 5);
+    ctx.fillStyle = '#fff099';
+    ctx.fillRect(20, 5, 6, 2);
+    // Moss accents
+    ctx.fillStyle = '#4c9e3f';
+    ctx.fillRect(8, 8, 6, 3);
+    ctx.fillRect(35, 11, 5, 3);
+  });
+
+  // 4. Generator shrine pedestal + crystal sprite (40x52)
+  const shrineBbMat = makeBillboardTex(40, 52, (ctx) => {
+    // Pedestal base
+    ctx.fillStyle = '#6b7788';
+    ctx.fillRect(10, 42, 20, 10);
+    ctx.fillStyle = '#384254';
+    ctx.fillRect(13, 24, 14, 19);
+    ctx.fillStyle = '#e5b235';
+    ctx.fillRect(11, 20, 18, 5);
+    ctx.fillStyle = '#fff099';
+    ctx.fillRect(13, 21, 9, 2);
+    // Floating crystal + halo (cyan-emerald bright pixel gem tintable/crisp)
+    ctx.fillStyle = '#34d399';
+    ctx.fillRect(17, 2, 6, 14);
+    ctx.fillRect(14, 5, 12, 8);
+    ctx.fillStyle = '#a7f3d0';
+    ctx.fillRect(17, 4, 4, 6);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillRect(9, 9, 22, 2);
+  });
+
+  // 5. Distant Base Fortress Silhouette sprite (64x48, lush grass, slate watchtowers, gold trim & warm lanterns)
+  const baseBbMat = makeBillboardTex(64, 48, (ctx) => {
+    // Underside island rock wedge
+    ctx.fillStyle = '#6b4c35';
+    ctx.fillRect(6, 34, 52, 5);
+    ctx.fillStyle = '#4e596b';
+    ctx.fillRect(14, 39, 36, 5);
+    ctx.fillStyle = '#2d3542';
+    ctx.fillRect(24, 44, 16, 4);
+    // Grass deck & stone trim
+    ctx.fillStyle = '#56ae48';
+    ctx.fillRect(4, 30, 56, 4);
+    ctx.fillStyle = '#7cd863';
+    ctx.fillRect(6, 30, 52, 1);
+    // Left & right corner watchtowers
+    ctx.fillStyle = '#505c70';
+    ctx.fillRect(7, 10, 9, 21);
+    ctx.fillRect(48, 10, 9, 21);
+    ctx.fillStyle = '#768499';
+    ctx.fillRect(8, 10, 3, 20);
+    ctx.fillRect(49, 10, 3, 20);
+    // Tower caps & gatehouse crown (slate + bright gold Old-Money trim + warm lantern cores)
+    ctx.fillStyle = '#d9a423';
+    ctx.fillRect(6, 7, 11, 3);
+    ctx.fillRect(47, 7, 11, 3);
+    ctx.fillRect(21, 14, 22, 4);
+    ctx.fillStyle = '#ffcb6b';
+    ctx.fillRect(9, 4, 5, 3);
+    ctx.fillRect(50, 4, 5, 3);
+    ctx.fillRect(29, 11, 6, 3);
+    // Gatehouse pillars
+    ctx.fillStyle = '#647287';
+    ctx.fillRect(22, 18, 5, 13);
+    ctx.fillRect(37, 18, 5, 13);
+  });
+
   return {
     blocks,
     textures,
@@ -425,6 +608,14 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     tiledVertexMat,
     emissiveVertexMat,
     contactShadowTex,
+    shadowDecalMat,
+    billboardMats: {
+      watchtower: watchtowerBbMat,
+      tree: treeBbMat,
+      archway: archwayBbMat,
+      shrine: shrineBbMat,
+      base: baseBbMat,
+    },
     makeTiledMaterial,
     dispose: () => {
       createdTextures.forEach((t) => t.dispose());
