@@ -281,10 +281,6 @@ export class VoxelWorld {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     const iz = Math.floor(z);
-    if (!isProtected && !isBedBlock(type) && this.getSlabAt(ix, iy, iz) !== undefined) {
-      // Cell is already part of a solid island slab; do not overlap
-      return;
-    }
     this.blocks.set(voxelKey(ix, iy, iz), {
       x: ix,
       y: iy,

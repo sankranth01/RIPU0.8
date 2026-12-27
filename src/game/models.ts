@@ -233,7 +233,6 @@ export function buildArenaIslandMeshes(
       if (bodyParts.length > 1) {
         for (let p = 0; p < bodyParts.length; p++) bodyParts[p].dispose();
       }
-      merged.computeVertexNormals();
       merged.computeBoundingSphere();
       disposables.push(merged);
       const bodyMesh = new THREE.Mesh(merged, materials.tiledVertexMat);
@@ -254,7 +253,6 @@ export function buildArenaIslandMeshes(
     if (globalBeaconParts.length > 1) {
       for (let i = 0; i < globalBeaconParts.length; i++) globalBeaconParts[i].dispose();
     }
-    mergedBeacons.computeVertexNormals();
     mergedBeacons.computeBoundingSphere();
     disposables.push(mergedBeacons);
     beaconMesh = new THREE.Mesh(mergedBeacons, materials.emissiveVertexMat);
