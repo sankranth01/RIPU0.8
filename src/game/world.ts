@@ -1,4 +1,14 @@
-import { BlockType, DIAMOND_ISLANDS, TEAM_CONFIGS, TEAM_ORDER, TeamId } from './types';
+import {
+  BASE_HALF,
+  BlockType,
+  CENTER_DAIS_HALF,
+  CENTER_HALF,
+  DIAMOND_HALF,
+  DIAMOND_ISLANDS,
+  TEAM_CONFIGS,
+  TEAM_ORDER,
+  TeamId,
+} from './types';
 
 export interface VoxelEntry {
   x: number;
@@ -20,6 +30,34 @@ export interface VoxelHit {
   entry: VoxelEntry;
 }
 
+export type SlabRole = 'top' | 'underside' | 'dais' | 'pad' | 'pillar' | 'trim' | 'beacon';
+
+export interface TerrainSlab {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  type: BlockType;
+  role: SlabRole;
+}
+
+export interface IslandColliderGroup {
+  id: string;
+  kind: 'center' | 'base' | 'diamond';
+  team?: TeamId;
+  cx: number;
+  cz: number;
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  slabs: TerrainSlab[];
+}
+
 export function voxelKey(x: number, y: number, z: number): number {
   return ((x + 512) << 18) | ((z + 512) << 8) | ((y + 128) & 0xff);
 }
@@ -30,7 +68,7 @@ function columnKey(x: number, z: number): number {
 
 /**
  * Slab-method ray vs axis-aligned bounding box test for pinpoint crosshair targeting.
- * Returns hit distance along normalized/unnormalized ray direction, or null if missed / behind origin.
+ * Returns hit distance along ray direction, or null if missed / behind origin.
  */
 export function rayIntersectsAABB(
   ox: number,
@@ -47,6 +85,25 @@ export function rayIntersectsAABB(
   maxZ: number,
   maxDist = 6.0,
 ): number | null {
+  const res = rayIntersectsAABBWithNormal(ox, oy, oz, dx, dy, dz, minX, minY, minZ, maxX, maxY, maxZ, maxDist);
+  return res ? res.dist : null;
+}
+
+function rayIntersectsAABBWithNormal(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  minX: number,
+  minY: number,
+  minZ: number,
+  maxX: number,
+  maxY: number,
+  maxZ: number,
+  maxDist: number,
+): { dist: number; nx: number; ny: number; nz: number } | null {
   const len = Math.hypot(dx, dy, dz);
   if (len < 1e-6) return null;
   const ndx = dx / len;
@@ -61,21 +118,38 @@ export function rayIntersectsAABB(
   const tx2 = (maxX - ox) * invX;
   let tmin = Math.min(tx1, tx2);
   let tmax = Math.max(tx1, tx2);
+  let nx = tx1 < tx2 ? -1 : 1;
+  let ny = 0;
+  let nz = 0;
 
   const ty1 = (minY - oy) * invY;
   const ty2 = (maxY - oy) * invY;
-  tmin = Math.max(tmin, Math.min(ty1, ty2));
-  tmax = Math.min(tmax, Math.max(ty1, ty2));
+  const tymin = Math.min(ty1, ty2);
+  const tymax = Math.max(ty1, ty2);
+  if (tymin > tmin) {
+    tmin = tymin;
+    nx = 0;
+    ny = ty1 < ty2 ? -1 : 1;
+    nz = 0;
+  }
+  tmax = Math.min(tmax, tymax);
 
   const tz1 = (minZ - oz) * invZ;
   const tz2 = (maxZ - oz) * invZ;
-  tmin = Math.max(tmin, Math.min(tz1, tz2));
-  tmax = Math.min(tmax, Math.max(tz1, tz2));
+  const tzmin = Math.min(tz1, tz2);
+  const tzmax = Math.max(tz1, tz2);
+  if (tzmin > tmin) {
+    tmin = tzmin;
+    nx = 0;
+    ny = 0;
+    nz = tz1 < tz2 ? -1 : 1;
+  }
+  tmax = Math.min(tmax, tzmax);
 
   if (tmax < 0 || tmin > tmax) return null;
   const hitT = tmin >= 0 ? tmin : tmax;
   if (hitT > maxDist) return null;
-  return hitT;
+  return { dist: hitT, nx, ny, nz };
 }
 
 export function isBedBlock(type: BlockType): TeamId | null {
@@ -87,27 +161,58 @@ export function isBedBlock(type: BlockType): TeamId | null {
 }
 
 export function isSolidForCollision(type: BlockType): boolean {
-  // Beds are low half-blocks, keep them walkable or slightly raised box
   if (isBedBlock(type)) return true;
   return true;
 }
 
 export class VoxelWorld {
   blocks: Map<number, VoxelEntry> = new Map();
+  islandColliders: IslandColliderGroup[] = [];
   private columnTopY: Map<number, number> = new Map();
   dirty = true;
   version = 0;
 
   clear() {
     this.blocks.clear();
+    this.islandColliders = [];
     this.columnTopY.clear();
     this.dirty = true;
     this.version++;
   }
 
+  addIslandCollider(island: IslandColliderGroup) {
+    this.islandColliders.push(island);
+    this.dirty = true;
+    this.version++;
+  }
+
+  private getSlabAt(ix: number, iy: number, iz: number): TerrainSlab | undefined {
+    for (let i = 0; i < this.islandColliders.length; i++) {
+      const isl = this.islandColliders[i];
+      if (
+        ix < isl.minX ||
+        ix >= isl.maxX ||
+        iy < isl.minY ||
+        iy >= isl.maxY ||
+        iz < isl.minZ ||
+        iz >= isl.maxZ
+      ) {
+        continue;
+      }
+      // Search in reverse so inlaid pads / dais override base slabs
+      for (let s = isl.slabs.length - 1; s >= 0; s--) {
+        const sl = isl.slabs[s];
+        if (ix >= sl.minX && ix < sl.maxX && iy >= sl.minY && iy < sl.maxY && iz >= sl.minZ && iz < sl.maxZ) {
+          return sl;
+        }
+      }
+    }
+    return undefined;
+  }
+
   private refreshColumnTop(ix: number, iz: number) {
     const ck = columnKey(ix, iz);
-    for (let y = 28; y >= -14; y--) {
+    for (let y = 32; y >= -18; y--) {
       if (this.blocks.has(voxelKey(ix, y, iz))) {
         this.columnTopY.set(ck, y);
         return;
@@ -138,11 +243,24 @@ export class VoxelWorld {
   }
 
   get(x: number, y: number, z: number): VoxelEntry | undefined {
-    return this.blocks.get(voxelKey(Math.floor(x), Math.floor(y), Math.floor(z)));
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    const direct = this.blocks.get(voxelKey(ix, iy, iz));
+    if (direct) return direct;
+    const slab = this.getSlabAt(ix, iy, iz);
+    if (slab) {
+      return { x: ix, y: iy, z: iz, type: slab.type, protected: true };
+    }
+    return undefined;
   }
 
   has(x: number, y: number, z: number): boolean {
-    return this.blocks.has(voxelKey(Math.floor(x), Math.floor(y), Math.floor(z)));
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    if (this.blocks.has(voxelKey(ix, iy, iz))) return true;
+    return this.getSlabAt(ix, iy, iz) !== undefined;
   }
 
   remove(x: number, y: number, z: number): VoxelEntry | undefined {
@@ -166,11 +284,11 @@ export class VoxelWorld {
     const ix = Math.floor(x);
     const iy = Math.floor(y);
     const iz = Math.floor(z);
-    if (iy < -8 || iy > 28) return false;
-    if (Math.abs(ix) > 68 || Math.abs(iz) > 68) return false;
+    if (iy < -8 || iy > 32) return false;
+    if (Math.abs(ix) > 165 || Math.abs(iz) > 165) return false;
     if (this.has(ix, iy, iz)) return false;
 
-    // Prevent blocking spawn pads directly
+    // Prevent blocking spawn pads or forge pads directly
     for (const tid of TEAM_ORDER) {
       const cfg = TEAM_CONFIGS[tid];
       if (
@@ -201,10 +319,39 @@ export class VoxelWorld {
     const startZ = Math.floor(minZ);
     const endZ = Math.floor(maxZ);
 
-    if (endY < -14 || startY > 30 || endX < -70 || startX > 70 || endZ < -70 || startZ > 70) {
+    if (endY < -18 || startY > 34 || endX < -170 || startX > 170 || endZ < -170 || startZ > 170) {
       return false;
     }
 
+    // 1. Check analytical terrain slabs grouped by island
+    for (let i = 0; i < this.islandColliders.length; i++) {
+      const isl = this.islandColliders[i];
+      if (
+        maxX <= isl.minX ||
+        minX >= isl.maxX ||
+        maxY <= isl.minY ||
+        minY >= isl.maxY ||
+        maxZ <= isl.minZ ||
+        minZ >= isl.maxZ
+      ) {
+        continue;
+      }
+      for (let s = 0; s < isl.slabs.length; s++) {
+        const sl = isl.slabs[s];
+        if (
+          minX < sl.maxX &&
+          maxX > sl.minX &&
+          minY < sl.maxY &&
+          maxY > sl.minY &&
+          minZ < sl.maxZ &&
+          maxZ > sl.minZ
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // 2. Check placed blocks & beds
     for (let x = startX; x <= endX; x++) {
       for (let z = startZ; z <= endZ; z++) {
         const colTop = this.columnTopY.get(columnKey(x, z));
@@ -225,7 +372,7 @@ export class VoxelWorld {
   }
 
   /**
-   * Checks if any block lies between (x0,y0,z0) and (x1,y1,z1) using Amanatides-Woo DDA.
+   * Checks if any block or island terrain slab lies between (ox,oy,oz) and maxDist.
    */
   raycast(
     ox: number,
@@ -242,99 +389,184 @@ export class VoxelWorld {
     const ndy = dy / len;
     const ndz = dz / len;
 
-    let x = Math.floor(ox);
-    let y = Math.floor(oy);
-    let z = Math.floor(oz);
+    // 1. Closest hit against placed blocks & beds via DDA
+    let bestHit: VoxelHit | null = null;
+    {
+      let x = Math.floor(ox);
+      let y = Math.floor(oy);
+      let z = Math.floor(oz);
 
-    const stepX = ndx > 0 ? 1 : ndx < 0 ? -1 : 0;
-    const stepY = ndy > 0 ? 1 : ndy < 0 ? -1 : 0;
-    const stepZ = ndz > 0 ? 1 : ndz < 0 ? -1 : 0;
+      const stepX = ndx > 0 ? 1 : ndx < 0 ? -1 : 0;
+      const stepY = ndy > 0 ? 1 : ndy < 0 ? -1 : 0;
+      const stepZ = ndz > 0 ? 1 : ndz < 0 ? -1 : 0;
 
-    const tDeltaX = stepX !== 0 ? Math.abs(1 / ndx) : Infinity;
-    const tDeltaY = stepY !== 0 ? Math.abs(1 / ndy) : Infinity;
-    const tDeltaZ = stepZ !== 0 ? Math.abs(1 / ndz) : Infinity;
+      const tDeltaX = stepX !== 0 ? Math.abs(1 / ndx) : Infinity;
+      const tDeltaY = stepY !== 0 ? Math.abs(1 / ndy) : Infinity;
+      const tDeltaZ = stepZ !== 0 ? Math.abs(1 / ndz) : Infinity;
 
-    let tMaxX = stepX > 0 ? (x + 1 - ox) * tDeltaX : stepX < 0 ? (ox - x) * tDeltaX : Infinity;
-    let tMaxY = stepY > 0 ? (y + 1 - oy) * tDeltaY : stepY < 0 ? (oy - y) * tDeltaY : Infinity;
-    let tMaxZ = stepZ > 0 ? (z + 1 - oz) * tDeltaZ : stepZ < 0 ? (oz - z) * tDeltaZ : Infinity;
+      let tMaxX = stepX > 0 ? (x + 1 - ox) * tDeltaX : stepX < 0 ? (ox - x) * tDeltaX : Infinity;
+      let tMaxY = stepY > 0 ? (y + 1 - oy) * tDeltaY : stepY < 0 ? (oy - y) * tDeltaY : Infinity;
+      let tMaxZ = stepZ > 0 ? (z + 1 - oz) * tDeltaZ : stepZ < 0 ? (oz - z) * tDeltaZ : Infinity;
 
-    let nx = 0;
-    let ny = 0;
-    let nz = 0;
-    let dist = 0;
+      let nx = 0;
+      let ny = 0;
+      let nz = 0;
+      let dist = 0;
 
-    for (let i = 0; i < 64; i++) {
-      const entry = this.get(x, y, z);
-      if (entry && i > 0) {
-        return { x, y, z, nx, ny, nz, dist, entry };
-      }
-
-      if (tMaxX < tMaxY) {
-        if (tMaxX < tMaxZ) {
-          dist = tMaxX;
-          if (dist > maxDist) break;
-          x += stepX;
-          tMaxX += tDeltaX;
-          nx = -stepX;
-          ny = 0;
-          nz = 0;
-        } else {
-          dist = tMaxZ;
-          if (dist > maxDist) break;
-          z += stepZ;
-          tMaxZ += tDeltaZ;
-          nx = 0;
-          ny = 0;
-          nz = -stepZ;
+      for (let i = 0; i < 64; i++) {
+        const entry = this.blocks.get(voxelKey(x, y, z));
+        if (entry && i > 0) {
+          bestHit = { x, y, z, nx, ny, nz, dist, entry };
+          break;
         }
-      } else {
-        if (tMaxY < tMaxZ) {
-          dist = tMaxY;
-          if (dist > maxDist) break;
-          y += stepY;
-          tMaxY += tDeltaY;
-          nx = 0;
-          ny = -stepY;
-          nz = 0;
+
+        if (tMaxX < tMaxY) {
+          if (tMaxX < tMaxZ) {
+            dist = tMaxX;
+            if (dist > maxDist) break;
+            x += stepX;
+            tMaxX += tDeltaX;
+            nx = -stepX;
+            ny = 0;
+            nz = 0;
+          } else {
+            dist = tMaxZ;
+            if (dist > maxDist) break;
+            z += stepZ;
+            tMaxZ += tDeltaZ;
+            nx = 0;
+            ny = 0;
+            nz = -stepZ;
+          }
         } else {
-          dist = tMaxZ;
-          if (dist > maxDist) break;
-          z += stepZ;
-          tMaxZ += tDeltaZ;
-          nx = 0;
-          ny = 0;
-          nz = -stepZ;
+          if (tMaxY < tMaxZ) {
+            dist = tMaxY;
+            if (dist > maxDist) break;
+            y += stepY;
+            tMaxY += tDeltaY;
+            nx = 0;
+            ny = -stepY;
+            nz = 0;
+          } else {
+            dist = tMaxZ;
+            if (dist > maxDist) break;
+            z += stepZ;
+            tMaxZ += tDeltaZ;
+            nx = 0;
+            ny = 0;
+            nz = -stepZ;
+          }
         }
       }
     }
-    return null;
+
+    // 2. Check against island terrain slabs (keeps placement on slabs pixel-accurate!)
+    const limitDist = bestHit ? bestHit.dist : maxDist;
+    for (let i = 0; i < this.islandColliders.length; i++) {
+      const isl = this.islandColliders[i];
+      if (!rayIntersectsAABB(ox, oy, oz, ndx, ndy, ndz, isl.minX, isl.minY, isl.minZ, isl.maxX, isl.maxY, isl.maxZ, limitDist)) {
+        continue;
+      }
+      for (let s = isl.slabs.length - 1; s >= 0; s--) {
+        const sl = isl.slabs[s];
+        const hit = rayIntersectsAABBWithNormal(
+          ox,
+          oy,
+          oz,
+          ndx,
+          ndy,
+          ndz,
+          sl.minX,
+          sl.minY,
+          sl.minZ,
+          sl.maxX,
+          sl.maxY,
+          sl.maxZ,
+          bestHit ? bestHit.dist : maxDist,
+        );
+        if (hit && hit.dist > 0.01 && (!bestHit || hit.dist < bestHit.dist)) {
+          const hx = ox + ndx * hit.dist - hit.nx * 0.01;
+          const hy = oy + ndy * hit.dist - hit.ny * 0.01;
+          const hz = oz + ndz * hit.dist - hit.nz * 0.01;
+          const vx = Math.floor(hx);
+          const vy = Math.floor(hy);
+          const vz = Math.floor(hz);
+          bestHit = {
+            x: vx,
+            y: vy,
+            z: vz,
+            nx: hit.nx,
+            ny: hit.ny,
+            nz: hit.nz,
+            dist: hit.dist,
+            entry: { x: vx, y: vy, z: vz, type: sl.type, protected: true },
+          };
+        }
+      }
+    }
+
+    return bestHit;
   }
 
   /**
-   * Returns highest solid block Y top at integer (x, z) near or below startY, or null if void.
+   * Returns highest solid block/slab Y top at integer (x, z) near or below startY, or null if void.
    */
-  groundTopAt(x: number, z: number, startY = 8): number | null {
+  groundTopAt(x: number, z: number, startY = 12): number | null {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
+    let bestTop: number | null = null;
+
     const colTop = this.columnTopY.get(columnKey(ix, iz));
-    if (colTop === undefined) return null;
-    const fromY = Math.min(Math.floor(startY), colTop);
-    for (let y = fromY; y >= -6; y--) {
-      const b = this.blocks.get(voxelKey(ix, y, iz));
-      if (b) {
-        return isBedBlock(b.type) ? y + 0.56 : y + 1;
+    if (colTop !== undefined) {
+      const fromY = Math.min(Math.floor(startY), colTop);
+      for (let y = fromY; y >= -12; y--) {
+        const b = this.blocks.get(voxelKey(ix, y, iz));
+        if (b) {
+          bestTop = isBedBlock(b.type) ? y + 0.56 : y + 1;
+          break;
+        }
       }
     }
-    return null;
+
+    for (let i = 0; i < this.islandColliders.length; i++) {
+      const isl = this.islandColliders[i];
+      if (ix < isl.minX || ix >= isl.maxX || iz < isl.minZ || iz >= isl.maxZ) continue;
+      for (let s = 0; s < isl.slabs.length; s++) {
+        const sl = isl.slabs[s];
+        if (ix >= sl.minX && ix < sl.maxX && iz >= sl.minZ && iz < sl.maxZ && sl.minY <= startY) {
+          if (bestTop === null || sl.maxY > bestTop) {
+            bestTop = sl.maxY;
+          }
+        }
+      }
+    }
+
+    return bestTop;
   }
 
   /**
-   * Returns true if there is a solid block directly beneath (x, z) within maxDrop of footY.
+   * Returns true if there is a solid block or slab directly beneath (x, z) within maxDrop of footY.
    * Used for crouch edge protection so players cannot walk off ledges even over lower platforms.
    */
   hasImmediateSupport(x: number, footY: number, z: number, maxDrop = 0.55): boolean {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
+
+    // Check terrain slabs
+    for (let i = 0; i < this.islandColliders.length; i++) {
+      const isl = this.islandColliders[i];
+      if (ix < isl.minX || ix >= isl.maxX || iz < isl.minZ || iz >= isl.maxZ) continue;
+      for (let s = 0; s < isl.slabs.length; s++) {
+        const sl = isl.slabs[s];
+        if (ix >= sl.minX && ix < sl.maxX && iz >= sl.minZ && iz < sl.maxZ) {
+          if (sl.maxY <= footY + 0.08 && footY - sl.maxY <= maxDrop) {
+            return true;
+          }
+        }
+      }
+    }
+
+    // Check placed blocks & beds
     const colTop = this.columnTopY.get(columnKey(ix, iz));
     if (colTop === undefined) return false;
     const minY = Math.floor(footY - maxDrop - 1);
@@ -373,413 +605,212 @@ export class VoxelWorld {
   }
 
   /**
-   * Returns all visible blocks (blocks with at least 1 exposed neighbor face) for fast instanced rendering.
+   * Returns all placed non-bed blocks for single-InstancedMesh rendering.
    */
-  getVisibleBlocks(): VoxelEntry[] {
-    const visible: VoxelEntry[] = [];
+  getPlacedBlocks(): VoxelEntry[] {
+    const out: VoxelEntry[] = [];
     for (const entry of this.blocks.values()) {
-      if (isBedBlock(entry.type)) continue; // Beds are rendered as custom composite 3D models
-      const { x, y, z } = entry;
-      const occluded =
-        this.isOpaqueSolid(x + 1, y, z) &&
-        this.isOpaqueSolid(x - 1, y, z) &&
-        this.isOpaqueSolid(x, y + 1, z) &&
-        this.isOpaqueSolid(x, y - 1, z) &&
-        this.isOpaqueSolid(x, y, z + 1) &&
-        this.isOpaqueSolid(x, y, z - 1);
-      if (!occluded) {
-        visible.push(entry);
-      }
+      if (isBedBlock(entry.type)) continue;
+      if (entry.protected) continue;
+      out.push(entry);
     }
-    return visible;
-  }
-
-  private isOpaqueSolid(x: number, y: number, z: number): boolean {
-    const b = this.get(x, y, z);
-    if (!b) return false;
-    if (isBedBlock(b.type) || b.type === 'glass_trim') return false;
-    return true;
+    return out;
   }
 }
 
-function hash2d(x: number, z: number): number {
-  const n = Math.sin(x * 127.1 + z * 311.7) * 43758.5453123;
-  return n - Math.floor(n);
-}
-
-function valueNoise2d(x: number, z: number): number {
-  const ix = Math.floor(x);
-  const iz = Math.floor(z);
-  const fx = x - ix;
-  const fz = z - iz;
-  const ux = fx * fx * (3 - 2 * fx);
-  const uz = fz * fz * (3 - 2 * fz);
-  const a = hash2d(ix, iz);
-  const b = hash2d(ix + 1, iz);
-  const c = hash2d(ix, iz + 1);
-  const d = hash2d(ix + 1, iz + 1);
-  return a + (b - a) * ux + (c - a) * uz + (a - b - c + d) * ux * uz;
-}
-
-function fbm2d(x: number, z: number): number {
-  return (
-    valueNoise2d(x * 0.25, z * 0.25) * 0.6 +
-    valueNoise2d(x * 0.55 + 17.3, z * 0.55 - 9.1) * 0.3 +
-    valueNoise2d(x * 1.1 - 5.2, z * 1.1 + 12.7) * 0.1
-  );
-}
-
-function buildIslandUnderside(
-  world: VoxelWorld,
+function finalizeIslandBounds(
+  id: string,
+  kind: 'center' | 'base' | 'diamond',
   cx: number,
   cz: number,
-  halfX: number,
-  halfZ: number,
-  depth: number,
-) {
-  for (let x = -halfX; x <= halfX; x++) {
-    for (let z = -halfZ; z <= halfZ; z++) {
-      const nx = x / Math.max(1, halfX);
-      const nz = z / Math.max(1, halfZ);
-      const distSq = nx * nx + nz * nz;
-      const edgeNoise = (fbm2d(cx + x, cz + z) - 0.5) * 0.24;
-      if (distSq + edgeNoise > 1.24) continue;
-
-      world.set(cx + x, 0, cz + z, 'grass', true);
-
-      // Sculpted rocky underside tapering with multi-octave procedural noise
-      const taper = Math.max(0, 1 - Math.pow(distSq, 0.85) * 0.78);
-      const stalactite = Math.pow(fbm2d(cx + x * 1.4 + 3.1, cz + z * 1.4 - 7.4), 1.4) * depth * 0.55;
-      const colDepth = Math.max(1, Math.round(depth * taper + stalactite - 0.4));
-      for (let d = 1; d <= colDepth; d++) {
-        const mat: BlockType = d === 1 ? 'dirt' : d <= 3 ? 'stone' : 'deepslate';
-        world.set(cx + x, -d, cz + z, mat, true);
-      }
-    }
+  slabs: TerrainSlab[],
+  team?: TeamId,
+): IslandColliderGroup {
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < slabs.length; i++) {
+    const s = slabs[i];
+    if (s.minX < minX) minX = s.minX;
+    if (s.minY < minY) minY = s.minY;
+    if (s.minZ < minZ) minZ = s.minZ;
+    if (s.maxX > maxX) maxX = s.maxX;
+    if (s.maxY > maxY) maxY = s.maxY;
+    if (s.maxZ > maxZ) maxZ = s.maxZ;
   }
+  return { id, kind, team, cx, cz, minX, minY, minZ, maxX, maxY, maxZ, slabs };
 }
 
 export function generateBedWarsWorld(world: VoxelWorld) {
   world.clear();
 
-  // 1. Grand Center Emerald Citadel (bigger multi-tier mech fortress visible from every base!)
-  buildIslandUnderside(world, 0, 0, 11, 11, 11);
-  // Courtyard stone/deepslate concentric decking with emerald energy circuit lines
-  for (let x = -10; x <= 10; x++) {
-    for (let z = -10; z <= 10; z++) {
-      const dist = Math.hypot(x, z);
-      if (dist > 10.6) continue;
-      if (Math.abs(x) <= 8 && Math.abs(z) <= 8) {
-        const checker = (Math.abs(x) + Math.abs(z)) % 2 === 0;
-        const ring = Math.max(Math.abs(x), Math.abs(z)) === 7;
-        const axisLine = (x === 0 || z === 0) && Math.abs(x) <= 6 && Math.abs(z) <= 6;
-        let mat: BlockType = checker ? 'stone' : 'cobble';
-        if (ring) mat = 'deepslate';
-        if (axisLine) mat = (Math.abs(x) + Math.abs(z)) % 2 === 0 ? 'emerald_block' : 'deepslate';
-        world.set(x, 0, z, mat, true);
-      }
-      if (Math.abs(x) <= 2 && Math.abs(z) <= 2) {
-        world.set(x, 0, z, x === 0 && z === 0 ? 'emerald_block' : 'deepslate', true);
-      }
-    }
-  }
-  // 4 Emerald generator pads
-  world.set(5, 0, 0, 'emerald_block', true);
-  world.set(-5, 0, 0, 'emerald_block', true);
-  world.set(0, 0, 5, 'emerald_block', true);
-  world.set(0, 0, -5, 'emerald_block', true);
+  // 1. Massive 72x72 Center Island with stepped underside, 24x24 central dais, and 4 generator pylons
+  {
+    const slabs: TerrainSlab[] = [
+      // Top grass platform (72x72: [-36..36))
+      { minX: -CENTER_HALF, minY: 0, minZ: -CENTER_HALF, maxX: CENTER_HALF, maxY: 1, maxZ: CENTER_HALF, type: 'grass', role: 'top' },
+      // Stepped underside layers
+      { minX: -33, minY: -2, minZ: -33, maxX: 33, maxY: 0, maxZ: 33, type: 'dirt', role: 'underside' },
+      { minX: -27, minY: -5, minZ: -27, maxX: 27, maxY: -2, maxZ: 27, type: 'stone', role: 'underside' },
+      { minX: -19, minY: -9, minZ: -19, maxX: 19, maxY: -5, maxZ: 19, type: 'deepslate', role: 'underside' },
+      { minX: -10, minY: -13, minZ: -10, maxX: 10, maxY: -9, maxZ: 10, type: 'deepslate', role: 'underside' },
+      // Raised 24x24 central dais (y = 1..2)
+      { minX: -CENTER_DAIS_HALF, minY: 1, minZ: -CENTER_DAIS_HALF, maxX: CENTER_DAIS_HALF, maxY: 2, maxZ: CENTER_DAIS_HALF, type: 'stone', role: 'dais' },
+      // Central emerald spire (y = 0..10 so (0,0,0) and (0,5,0) resolve to emerald_block)
+      { minX: -1, minY: 2, minZ: -1, maxX: 2, maxY: 4, maxZ: 2, type: 'deepslate', role: 'pillar' },
+      { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 10, maxZ: 1, type: 'emerald_block', role: 'beacon' },
+    ];
 
-  // 4 Grand Corner Mech Watchtowers with connecting upper sky-arches & beacon crowns
-  const corners = [
-    [-7, -7],
-    [7, -7],
-    [-7, 7],
-    [7, 7],
-  ];
-  for (const [px, pz] of corners) {
-    const sx = Math.sign(px);
-    const sz = Math.sign(pz);
-    // Chunky 3x3 armored base plinth
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oz = -1; oz <= 1; oz++) {
-        if (Math.abs(ox) === 1 && Math.abs(oz) === 1) continue;
-        world.set(px + ox, 1, pz + oz, 'deepslate', true);
-      }
+    // 4 Emerald generator pads & glowing pylons spaced around the 24x24 dais
+    const pylonCoords: Array<[number, number]> = [
+      [16, 0],
+      [-16, 0],
+      [0, 16],
+      [0, -16],
+    ];
+    for (const [px, pz] of pylonCoords) {
+      // Generator pad inlaid flush at y=0
+      slabs.push({ minX: px - 1, minY: 0, minZ: pz - 1, maxX: px + 2, maxY: 1, maxZ: pz + 2, type: 'emerald_block', role: 'pad' });
+      // Side pylon tower beside pad so pickup spot & cardinal approach stay open
+      const sx = px === 0 ? Math.sign(pz) * 4 : px;
+      const sz = pz === 0 ? -Math.sign(px) * 4 : pz;
+      slabs.push({ minX: sx - 1, minY: 1, minZ: sz - 1, maxX: sx + 2, maxY: 7, maxZ: sz + 2, type: 'deepslate', role: 'pillar' });
+      slabs.push({ minX: sx, minY: 7, minZ: sz, maxX: sx + 1, maxY: 9, maxZ: sz + 1, type: 'emerald_block', role: 'beacon' });
     }
-    for (let y = 1; y <= 9; y++) {
-      const m: BlockType = y === 9 ? 'lantern' : y === 6 ? 'emerald_block' : y <= 2 ? 'deepslate' : 'stone';
-      world.set(px, y, pz, m, true);
-    }
-    // Tower crown collar
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oz = -1; oz <= 1; oz++) {
-        if (ox === 0 && oz === 0) continue;
-        world.set(px + ox, 8, pz + oz, Math.abs(ox) + Math.abs(oz) === 2 ? 'deepslate' : 'stone', true);
-      }
-    }
-    // High flying arches reaching toward the cardinal gates
-    for (let step = 1; step <= 4; step++) {
-      const archY = step <= 2 ? 7 : 8;
-      world.set(px - sx * step, archY, pz, step === 3 ? 'lantern' : 'deepslate', true);
-      world.set(px, archY, pz - sz * step, step === 3 ? 'lantern' : 'deepslate', true);
-    }
-  }
 
-  // Tall Central Emerald Reactor Spire (keeps emerald_block at y=0 and y=5 for tests!)
-  for (let y = 1; y <= 9; y++) {
-    const mat: BlockType =
-      y === 3 || y === 5 || y === 7 || y === 9
-        ? 'emerald_block'
-        : y === 4 || y === 8
-          ? 'lantern'
-          : 'deepslate';
-    world.set(0, y, 0, mat, true);
-  }
-  // 4 flying buttresses clasping the reactor spire
-  for (const [dx, dz] of [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ]) {
-    world.set(dx * 2, 1, dz * 2, 'deepslate', true);
-    world.set(dx * 2, 2, dz * 2, 'stone', true);
-    world.set(dx, 3, dz, 'deepslate', true);
-    world.set(dx, 6, dz, 'emerald_block', true);
-  }
-
-  // Wide fortified cardinal walkway stubs & gate pylons out from Center Citadel
-  const cardDirs = [
-    [0, 1],
-    [0, -1],
-    [1, 0],
-    [-1, 0],
-  ];
-  for (const [dx, dz] of cardDirs) {
-    const perpX = -dz;
-    const perpZ = dx;
-    for (let step = 10; step <= 15; step++) {
-      const bx = dx * step;
-      const bz = dz * step;
-      world.set(bx, 0, bz, step % 2 === 0 ? 'emerald_block' : 'cobble', true);
-      for (const s of [-1, 1]) {
-        world.set(bx + perpX * s, 0, bz + perpZ * s, 'stone', true);
-        if (step <= 12) {
-          world.set(bx + perpX * s * 2, 0, bz + perpZ * s * 2, 'deepslate', true);
-        }
-      }
-    }
-    // Small glowing gate bollards flanking each cardinal exit
-    for (const s of [-2, 2]) {
-      const gx = dx * 10 + perpX * s;
-      const gz = dz * 10 + perpZ * s;
-      world.set(gx, 1, gz, 'deepslate', true);
-      world.set(gx, 2, gz, 'lantern', true);
-    }
-  }
-
-  // 2. Four Bigger Diamond Islands with Shrine Pillars & Corner Obelisks
-  for (const dia of DIAMOND_ISLANDS) {
-    buildIslandUnderside(world, dia.x, dia.z, 5, 5, 7);
-    for (let dx = -4; dx <= 4; dx++) {
-      for (let dz = -4; dz <= 4; dz++) {
-        if (Math.abs(dx) === 4 && Math.abs(dz) === 4) continue;
-        let mat: BlockType = Math.abs(dx) <= 2 && Math.abs(dz) <= 2 ? 'stone' : 'cobble';
-        if (Math.abs(dx) === 3 && Math.abs(dz) === 3) mat = 'deepslate';
-        if (dx === 0 && dz === 0) mat = 'diamond_block';
-        else if ((Math.abs(dx) === 1 && dz === 0) || (Math.abs(dz) === 1 && dx === 0)) mat = 'diamond_block';
-        world.set(dia.x + dx, 0, dia.z + dz, mat, true);
-      }
-    }
-    // Corner beacon obelisks
-    for (const [ox, oz] of [
-      [-3, -3],
-      [3, -3],
-      [-3, 3],
-      [3, 3],
+    // 4 Corner Citadel Watchtowers on the 72x72 center island
+    for (const [wx, wz] of [
+      [-26, -26],
+      [25, -26],
+      [-26, 25],
+      [25, 25],
     ]) {
-      world.set(dia.x + ox, 1, dia.z + oz, 'deepslate', true);
-      world.set(dia.x + ox, 2, dia.z + oz, 'stone', true);
-      world.set(dia.x + ox, 3, dia.z + oz, 'lantern', true);
+      slabs.push({ minX: wx - 1, minY: 1, minZ: wz - 1, maxX: wx + 2, maxY: 8, maxZ: wz + 2, type: 'deepslate', role: 'pillar' });
+      slabs.push({ minX: wx, minY: 8, minZ: wz, maxX: wx + 1, maxY: 10, maxZ: wz + 1, type: 'lantern', role: 'beacon' });
     }
-    // Central Diamond Shrine pylon
-    world.set(dia.x, 1, dia.z, 'deepslate', true);
-    world.set(dia.x, 2, dia.z, 'diamond_block', true);
-    world.set(dia.x, 3, dia.z, 'lantern', true);
-    world.set(dia.x, 4, dia.z, 'diamond_block', true);
+
+    world.addIslandCollider(finalizeIslandBounds('center', 'center', 0, 0, slabs));
   }
 
-  // 3. Four Much Bigger Team Base Islands with Mech Hangars, Watchtowers, NPC Pavilions & Gatehouses
+  // 2. Four 14x14 Diamond Islands at (±74, ±74)
+  for (let i = 0; i < DIAMOND_ISLANDS.length; i++) {
+    const dia = DIAMOND_ISLANDS[i];
+    const slabs: TerrainSlab[] = [
+      { minX: dia.x - DIAMOND_HALF, minY: 0, minZ: dia.z - DIAMOND_HALF, maxX: dia.x + DIAMOND_HALF, maxY: 1, maxZ: dia.z + DIAMOND_HALF, type: 'stone', role: 'top' },
+      { minX: dia.x - 6, minY: -2, minZ: dia.z - 6, maxX: dia.x + 6, maxY: 0, maxZ: dia.z + 6, type: 'dirt', role: 'underside' },
+      { minX: dia.x - 4, minY: -5, minZ: dia.z - 4, maxX: dia.x + 4, maxY: -2, maxZ: dia.z + 4, type: 'stone', role: 'underside' },
+      { minX: dia.x - 2, minY: -8, minZ: dia.z - 2, maxX: dia.x + 2, maxY: -5, maxZ: dia.z + 2, type: 'deepslate', role: 'underside' },
+      { minX: dia.x - 1, minY: 0, minZ: dia.z - 1, maxX: dia.x + 2, maxY: 1, maxZ: dia.z + 2, type: 'diamond_block', role: 'pad' },
+      { minX: dia.x, minY: 1, minZ: dia.z, maxX: dia.x + 1, maxY: 5, maxZ: dia.z + 1, type: 'diamond_block', role: 'beacon' },
+    ];
+    for (const [ox, oz] of [
+      [-5, -5],
+      [4, -5],
+      [-5, 4],
+      [4, 4],
+    ]) {
+      slabs.push({ minX: dia.x + ox, minY: 1, minZ: dia.z + oz, maxX: dia.x + ox + 1, maxY: 3, maxZ: dia.z + oz + 1, type: 'deepslate', role: 'pillar' });
+      slabs.push({ minX: dia.x + ox, minY: 3, minZ: dia.z + oz, maxX: dia.x + ox + 1, maxY: 4, maxZ: dia.z + oz + 1, type: 'lantern', role: 'beacon' });
+    }
+    world.addIslandCollider(finalizeIslandBounds(`diamond_${i}`, 'diamond', dia.x, dia.z, slabs));
+  }
+
+  // 3. Four 44x44 Base Islands at 120 blocks distance (W/E/N/S -> ~50-56 block void gap to center)
   for (const tid of TEAM_ORDER) {
     const cfg = TEAM_CONFIGS[tid];
-    const { x: cx, z: cz } = cfg.islandCenter;
-    const alongZ = cfg.bridgeDir.x === 0;
-    const halfX = alongZ ? 9 : 10;
-    const halfZ = alongZ ? 10 : 9;
-    const backX = -cfg.bridgeDir.x;
-    const backZ = -cfg.bridgeDir.z;
-    const sideX = -cfg.bridgeDir.z;
-    const sideZ = cfg.bridgeDir.x;
+    const cx = cfg.islandCenter.x;
+    const cz = cfg.islandCenter.z;
+    const fxDir = cfg.bridgeDir.x;
+    const fzDir = cfg.bridgeDir.z;
+    const sxDir = -fzDir;
+    const szDir = fxDir;
 
-    buildIslandUnderside(world, cx, cz, halfX, halfZ, 8);
+    const slabs: TerrainSlab[] = [
+      // 44x44 grass top slab
+      { minX: cx - BASE_HALF, minY: 0, minZ: cz - BASE_HALF, maxX: cx + BASE_HALF, maxY: 1, maxZ: cz + BASE_HALF, type: 'grass', role: 'top' },
+      // Stepped underside layers
+      { minX: cx - 20, minY: -2, minZ: cz - 20, maxX: cx + 20, maxY: 0, maxZ: cz + 20, type: 'dirt', role: 'underside' },
+      { minX: cx - 16, minY: -5, minZ: cz - 16, maxX: cx + 16, maxY: -2, maxZ: cz + 16, type: 'stone', role: 'underside' },
+      { minX: cx - 11, minY: -9, minZ: cz - 11, maxX: cx + 11, maxY: -5, maxZ: cz + 11, type: 'deepslate', role: 'underside' },
+      { minX: cx - 5, minY: -12, minZ: cz - 5, maxX: cx + 5, maxY: -9, maxZ: cz + 5, type: 'deepslate', role: 'underside' },
+    ];
 
-    // Flatten wider stone courtyard + grassy terrace + team trim
-    for (let dx = -halfX; dx <= halfX; dx++) {
-      for (let dz = -halfZ; dz <= halfZ; dz++) {
-        if (Math.abs(dx) === halfX && Math.abs(dz) === halfZ) continue;
-        const inner = Math.abs(dx) <= (alongZ ? 7 : 8) && Math.abs(dz) <= (alongZ ? 8 : 7);
-        const trimRing =
-          Math.abs(dx) === (alongZ ? 7 : 8) && Math.abs(dz) <= (alongZ ? 8 : 7) ||
-          Math.abs(dz) === (alongZ ? 8 : 7) && Math.abs(dx) <= (alongZ ? 7 : 8);
-        const edgeAccent =
-          Math.abs(dx) === (alongZ ? 5 : 6) && Math.abs(dz) === (alongZ ? 6 : 5);
-        let mat: BlockType = inner ? 'stone' : 'grass';
-        if (trimRing) mat = 'deepslate';
-        if (edgeAccent) mat = cfg.woolBlock;
-        world.set(cx + dx, 0, cz + dz, mat, true);
-      }
-    }
+    // Helper to push an oriented slab relative to island center (along bridgeDir, sideDir)
+    const pushLocalSlab = (
+      alongMin: number,
+      alongMax: number,
+      sideMin: number,
+      sideMax: number,
+      minY: number,
+      maxY: number,
+      type: BlockType,
+      role: SlabRole,
+    ) => {
+      const p1x = cx + fxDir * alongMin + sxDir * sideMin;
+      const p1z = cz + fzDir * alongMin + szDir * sideMin;
+      const p2x = cx + fxDir * alongMax + sxDir * sideMax;
+      const p2z = cz + fzDir * alongMax + szDir * sideMax;
+      slabs.push({
+        minX: Math.min(p1x, p2x),
+        minY,
+        minZ: Math.min(p1z, p2z),
+        maxX: Math.max(p1x, p2x),
+        maxY,
+        maxZ: Math.max(p1z, p2z),
+        type,
+        role,
+      });
+    };
 
-    // Starter team wood/wool pad under bed zone
-    const { x: bx, z: bz, dx: bdx, dz: bdz } = cfg.bedPos;
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oz = -1; oz <= 1; oz++) {
-        world.set(bx + ox, 0, bz + oz, 'planks', true);
-      }
-    }
-    // Team bed (2 breakable voxels)
-    world.set(bx, 1, bz, cfg.bedBlock, false, tid);
-    world.set(bx + bdx, 1, bz + bdz, cfg.bedBlock, false, tid);
+    // Scaled central courtyard walkway pad & spawn pad
+    pushLocalSlab(-12, 22, -4, 4, 0, 1, 'stone', 'pad');
+    pushLocalSlab(-5, 1, -3, 3, 0, 1, cfg.woolBlock, 'pad');
 
-    // Forge recessed armored plate behind spawn
-    const fx = Math.floor(cfg.forgePos.x);
-    const fz = Math.floor(cfg.forgePos.z);
-    for (let ox = -1; ox <= 1; ox++) {
-      for (let oz = -1; oz <= 1; oz++) {
-        world.set(fx + ox, 0, fz + oz, ox === 0 && oz === 0 ? 'gold_block' : 'forge_plate', true);
-      }
-    }
+    // Bed platform pad (planks)
+    const bx = Math.floor(cfg.bedPos.x);
+    const bz = Math.floor(cfg.bedPos.z);
+    slabs.push({ minX: bx - 2, minY: 0, minZ: bz - 2, maxX: bx + 3, maxY: 1, maxZ: bz + 3, type: 'planks', role: 'pad' });
 
-    // Grand Rear Mech Hangar / Forge Keep behind the forge
-    for (const side of [-4, 4]) {
-      const px = Math.round(cx + backX * 8 + sideX * side);
-      const pz = Math.round(cz + backZ * 8 + sideZ * side);
-      for (let y = 1; y <= 7; y++) {
-        world.set(px, y, pz, y === 7 ? 'lantern' : y === 4 ? cfg.woolBlock : 'deepslate', true);
-      }
-      // Forward buttress wing stepping down
-      const bx2 = Math.round(cx + backX * 7 + sideX * side);
-      const bz2 = Math.round(cz + backZ * 7 + sideZ * side);
-      for (let y = 1; y <= 5; y++) {
-        world.set(bx2, y, bz2, y === 5 ? cfg.woolBlock : 'stone', true);
-      }
-    }
-    // Vaulted roof beam & back parapet wall with reactor glowing accents
-    for (let s = -4; s <= 4; s++) {
-      const px = Math.round(cx + backX * 8 + sideX * s);
-      const pz = Math.round(cz + backZ * 8 + sideZ * s);
-      world.set(px, 6, pz, Math.abs(s) === 2 ? 'lantern' : cfg.woolBlock, true);
-      world.set(px, 7, pz, Math.abs(s) % 2 === 0 ? 'deepslate' : 'stone', true);
-      // Rear cover wall behind forge
-      if (Math.abs(s) <= 3) {
-        world.set(px, 1, pz, 'deepslate', true);
-        world.set(px, 2, pz, s === 0 ? 'lantern' : 'stone', true);
-        if (Math.abs(s) === 3) world.set(px, 3, pz, 'deepslate', true);
-      }
-    }
-    // Overhang canopy projecting slightly over forge
-    for (let s = -3; s <= 3; s++) {
-      const px = Math.round(cx + backX * 7 + sideX * s);
-      const pz = Math.round(cz + backZ * 7 + sideZ * s);
-      world.set(px, 6, pz, s === 0 ? 'lantern' : 'deepslate', true);
-    }
+    // Team bed (2 breakable voxels stored directly in world.blocks)
+    world.set(cfg.bedPos.x, cfg.bedPos.y, cfg.bedPos.z, cfg.bedBlock, false, tid);
+    world.set(cfg.bedPos.x + cfg.bedPos.dx, cfg.bedPos.y, cfg.bedPos.z + cfg.bedPos.dz, cfg.bedBlock, false, tid);
 
-    // Two Rear/Side Chunky Watchtowers (flanking the wider team base!)
-    for (const side of [-7, 7]) {
-      const tx = Math.round(cx + backX * 5 + sideX * side);
-      const tz = Math.round(cz + backZ * 5 + sideZ * side);
-      for (let y = 1; y <= 6; y++) {
-        world.set(tx, y, tz, y === 6 ? 'lantern' : y === 3 ? cfg.woolBlock : 'deepslate', true);
-        world.set(tx + Math.sign(side) * sideX, y, tz + Math.sign(side) * sideZ, y === 6 ? 'stone' : 'stone', true);
-      }
-      // Crown battlement cap
-      for (let ox = -1; ox <= 1; ox++) {
-        world.set(
-          Math.round(tx + sideX * ox),
-          5,
-          Math.round(tz + sideZ * ox),
-          'deepslate',
-          true,
-        );
+    // Forge generator pad at rear of base
+    const fgx = Math.floor(cfg.forgePos.x);
+    const fgz = Math.floor(cfg.forgePos.z);
+    slabs.push({ minX: fgx - 2, minY: 0, minZ: fgz - 2, maxX: fgx + 3, maxY: 1, maxZ: fgz + 3, type: 'forge_plate', role: 'pad' });
+    slabs.push({ minX: fgx, minY: 0, minZ: fgz, maxX: fgx + 1, maxY: 1, maxZ: fgz + 1, type: 'gold_block', role: 'pad' });
+
+    // 4 Proportional Corner Defense Pillars (scaled for 44x44 base)
+    for (const [al1, al2] of [
+      [-19, -16],
+      [16, 19],
+    ]) {
+      for (const [sd1, sd2] of [
+        [-19, -16],
+        [16, 19],
+      ]) {
+        pushLocalSlab(al1, al2, sd1, sd2, 1, 7, 'deepslate', 'pillar');
+        pushLocalSlab(al1 + 1, al2 - 1, sd1 + 1, sd2 - 1, 7, 9, cfg.woolBlock, 'trim');
+        pushLocalSlab(al1 + 1, al2 - 1, sd1 + 1, sd2 - 1, 9, 10, 'lantern', 'beacon');
       }
     }
 
-    // Low tactical flank parapets along exposed island sides
-    for (const side of [-8, 8]) {
-      for (let step = -2; step <= 4; step++) {
-        if (step === 1 || step === 2) continue; // open side-escape vista
-        const px = Math.round(cx + cfg.bridgeDir.x * step + sideX * side);
-        const pz = Math.round(cz + cfg.bridgeDir.z * step + sideZ * side);
-        world.set(px, 1, pz, Math.abs(step) % 2 === 0 ? 'deepslate' : 'stone', true);
-        if (step === -2 || step === 4) world.set(px, 2, pz, 'stone', true);
-      }
-    }
+    // Rear Forge Hangar Arch behind forge
+    pushLocalSlab(-20, -18, -8, -5, 1, 8, 'deepslate', 'pillar');
+    pushLocalSlab(-20, -18, 5, 8, 1, 8, 'deepslate', 'pillar');
+    pushLocalSlab(-20, -17, -8, 8, 8, 9, cfg.woolBlock, 'trim');
+    pushLocalSlab(-20, -18, -6, 6, 1, 3, 'stone', 'pillar');
 
-    // Framing Pillars & Overhang Trim over both NPC alcoves (Shop & Upgrades)
-    for (const npcPos of [cfg.shopNpcPos, cfg.upgradeNpcPos]) {
-      const nx = Math.floor(npcPos.x);
-      const nz = Math.floor(npcPos.z);
-      const outDir = Math.sign((nx - cx) * sideX + (nz - cz) * sideZ) || 1;
-      for (const along of [-1, 1]) {
-        const px = Math.round(nx + sideX * outDir + cfg.bridgeDir.x * along);
-        const pz = Math.round(nz + sideZ * outDir + cfg.bridgeDir.z * along);
-        world.set(px, 1, pz, 'deepslate', true);
-        world.set(px, 2, pz, 'wood_log', true);
-        world.set(px, 3, pz, 'deepslate', true);
-      }
-      for (let along = -1; along <= 1; along++) {
-        const rx = Math.round(nx + sideX * outDir + cfg.bridgeDir.x * along);
-        const rz = Math.round(nz + sideZ * outDir + cfg.bridgeDir.z * along);
-        world.set(rx, 4, rz, along === 0 ? 'lantern' : cfg.woolBlock, true);
-      }
-    }
+    // Front Bridgehead Gatehouse Pillars & Stub extending 6 blocks toward center (leaves ~56 block void gap)
+    pushLocalSlab(18, 20, -6, -4, 1, 7, 'deepslate', 'pillar');
+    pushLocalSlab(18, 20, 4, 6, 1, 7, 'deepslate', 'pillar');
+    pushLocalSlab(18, 20, -6, 6, 7, 8, cfg.woolBlock, 'trim');
+    pushLocalSlab(22, 28, -2, 2, 0, 1, cfg.woolBlock, 'pad');
 
-    // Starter team-colored floor carpet leading straight from spawn toward bed & bridge
-    for (let step = 1; step <= 8; step++) {
-      const px = Math.round(cfg.spawnPos.x + cfg.bridgeDir.x * step);
-      const pz = Math.round(cfg.spawnPos.z + cfg.bridgeDir.z * step);
-      if (!world.has(px, 1, pz)) {
-        world.set(px, 0, pz, step % 2 === 0 ? cfg.woolBlock : 'cobble', true);
-      }
-    }
-
-    // Starter bridge stub pointing toward Center Emerald Citadel (3 wide x 5 blocks out)
-    for (let step = 10; step <= 14; step++) {
-      const px = cx + cfg.bridgeDir.x * step;
-      const pz = cz + cfg.bridgeDir.z * step;
-      world.set(px, 0, pz, cfg.woolBlock, true);
-      world.set(px + sideX, 0, pz + sideZ, 'cobble', true);
-      world.set(px - sideX, 0, pz - sideZ, 'cobble', true);
-    }
-
-    // Wide Front Bridgehead Gatehouse (side ±4 keeps center sightline to Bed & Citadel 100% clear!)
-    for (const side of [-4, 4]) {
-      const px = Math.round(cx + cfg.bridgeDir.x * 8 + sideX * side);
-      const pz = Math.round(cz + cfg.bridgeDir.z * 8 + sideZ * side);
-      for (let y = 1; y <= 5; y++) {
-        world.set(px, y, pz, y === 5 ? 'lantern' : y === 1 ? 'deepslate' : 'stone', true);
-      }
-      // Low stepped side wing next to gate
-      const wx = Math.round(cx + cfg.bridgeDir.x * 8 + sideX * (side + Math.sign(side)));
-      const wz = Math.round(cz + cfg.bridgeDir.z * 8 + sideZ * (side + Math.sign(side)));
-      world.set(wx, 1, wz, 'deepslate', true);
-      world.set(wx, 2, wz, cfg.woolBlock, true);
-    }
-    // Overhead gateway lintel spanning cleanly high above the bridge exit
-    for (let s = -4; s <= 4; s++) {
-      const lx = Math.round(cx + cfg.bridgeDir.x * 8 + sideX * s);
-      const lz = Math.round(cz + cfg.bridgeDir.z * 8 + sideZ * s);
-      world.set(lx, 6, lz, Math.abs(s) === 2 ? 'lantern' : Math.abs(s) === 0 ? cfg.woolBlock : 'deepslate', true);
-    }
+    world.addIslandCollider(finalizeIslandBounds(`base_${tid}`, 'base', cx, cz, slabs, tid));
   }
 }

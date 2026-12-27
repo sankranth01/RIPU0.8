@@ -10,7 +10,7 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function makeCanvas(size = 32): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+function makeCanvas(size = 16): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -18,12 +18,13 @@ function makeCanvas(size = 32): { canvas: HTMLCanvasElement; ctx: CanvasRenderin
   return { canvas, ctx };
 }
 
-function finalizeTexture(canvas: HTMLCanvasElement, maxAniso: number, isColor = true): THREE.CanvasTexture {
+function finalizeTexture(canvas: HTMLCanvasElement, _maxAniso: number, isColor = true): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapLinearFilter;
-  tex.generateMipmaps = true;
-  tex.anisotropy = Math.min(2, maxAniso || 1);
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
@@ -52,9 +53,9 @@ function valueNoise(x: number, y: number, seed: number): number {
 
 function fbmNoise(x: number, y: number, seed: number): number {
   return (
-    valueNoise(x * 0.18, y * 0.18, seed) * 0.55 +
-    valueNoise(x * 0.42, y * 0.42, seed + 13) * 0.3 +
-    valueNoise(x * 0.85, y * 0.85, seed + 29) * 0.15
+    valueNoise(x * 0.3, y * 0.3, seed) * 0.55 +
+    valueNoise(x * 0.65, y * 0.65, seed + 13) * 0.3 +
+    valueNoise(x * 1.2, y * 1.2, seed + 29) * 0.15
   );
 }
 
@@ -72,13 +73,11 @@ function drawNoisyBlock(
     for (let x = 0; x < size; x++) {
       const edge = x === 0 || y === 0 || x === size - 1 || y === size - 1;
       const innerBevel = x === 1 || y === 1;
-      const innerShadow = x === size - 2 || y === size - 2;
-      const fbm = (fbmNoise(x, y, seed) * 2 - 1) * variance * 1.15;
+      const fbm = (fbmNoise(x, y, seed) * 2 - 1) * variance * 1.1;
       const grit = (r() * 2 - 1) * variance * 0.35;
       let mult = 1;
       if (edge) mult = 1 - borderDarken;
-      else if (innerBevel && techSeam) mult = 1.1;
-      else if (innerShadow && techSeam) mult = 0.9;
+      else if (innerBevel && techSeam) mult = 1.08;
       const cr = Math.max(0, Math.min(255, Math.round((baseRgb[0] + fbm + grit) * mult)));
       const cg = Math.max(0, Math.min(255, Math.round((baseRgb[1] + fbm + grit) * mult)));
       const cb = Math.max(0, Math.min(255, Math.round((baseRgb[2] + fbm + grit) * mult)));
@@ -90,7 +89,10 @@ function drawNoisyBlock(
 
 export interface MaterialBank {
   blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]>;
+  textures: Record<string, THREE.CanvasTexture>;
+  placedBlockMat: THREE.MeshLambertMaterial;
   contactShadowTex: THREE.CanvasTexture;
+  makeTiledMaterial: (texKey: string, repeatX: number, repeatY: number) => THREE.MeshLambertMaterial;
   dispose: () => void;
 }
 
@@ -111,131 +113,125 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     return mat;
   };
 
-  // Grass top with organic fBM patches & faceted blades
-  const gTop = makeCanvas();
-  drawNoisyBlock(gTop.ctx, [86, 174, 72], 26, 11, 0.08);
+  // 16x16 Grass top
+  const gTop = makeCanvas(16);
+  drawNoisyBlock(gTop.ctx, [86, 174, 72], 24, 11, 0.08);
   const rG = seededRand(13);
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 16; i++) {
     gTop.ctx.fillStyle = rG() > 0.45 ? '#7ed960' : '#4a993d';
-    gTop.ctx.fillRect(Math.floor(rG() * 29) + 1, Math.floor(rG() * 29) + 1, 2, 2);
+    gTop.ctx.fillRect(Math.floor(rG() * 14) + 1, Math.floor(rG() * 14) + 1, 1, 1);
   }
   const grassTopTex = trackTex(gTop.canvas);
 
-  // Dirt with fBM soil strata
-  const dirt = makeCanvas();
-  drawNoisyBlock(dirt.ctx, [126, 88, 60], 24, 21, 0.08);
-  for (let i = 0; i < 28; i++) {
+  // 16x16 Dirt
+  const dirt = makeCanvas(16);
+  drawNoisyBlock(dirt.ctx, [126, 88, 60], 22, 21, 0.08);
+  for (let i = 0; i < 12; i++) {
     dirt.ctx.fillStyle = i % 2 === 0 ? '#5f402a' : '#966b49';
-    dirt.ctx.fillRect((i * 11) % 28, (i * 7) % 28, 3, 2);
+    dirt.ctx.fillRect((i * 5) % 14, (i * 3) % 14, 2, 1);
   }
   const dirtTex = trackTex(dirt.canvas);
 
-  // Grass side
-  const gSide = makeCanvas();
-  drawNoisyBlock(gSide.ctx, [126, 88, 60], 20, 29, 0.08);
-  for (let x = 0; x < 32; x++) {
-    const drip = 5 + Math.round(fbmNoise(x * 1.4, 2, 31) * 5);
+  // 16x16 Grass side
+  const gSide = makeCanvas(16);
+  drawNoisyBlock(gSide.ctx, [126, 88, 60], 18, 29, 0.08);
+  for (let x = 0; x < 16; x++) {
+    const drip = 3 + Math.round(fbmNoise(x * 1.4, 2, 31) * 3);
     for (let y = 0; y < drip; y++) {
-      gSide.ctx.fillStyle = y === drip - 1 ? '#458a34' : (x + y) % 4 === 0 ? '#7ad45c' : '#56ae48';
+      gSide.ctx.fillStyle = y === drip - 1 ? '#458a34' : (x + y) % 3 === 0 ? '#7ad45c' : '#56ae48';
       gSide.ctx.fillRect(x, y, 1, 1);
     }
   }
   const grassSideTex = trackTex(gSide.canvas);
 
-  // Stone (brushed mech-alloy concrete plate with bevel seams)
-  const stone = makeCanvas();
-  drawNoisyBlock(stone.ctx, [132, 144, 160], 20, 37, 0.18, true);
+  // 16x16 Stone
+  const stone = makeCanvas(16);
+  drawNoisyBlock(stone.ctx, [132, 144, 160], 18, 37, 0.16, true);
   stone.ctx.fillStyle = 'rgba(20, 28, 42, 0.25)';
-  stone.ctx.fillRect(0, 15, 32, 1);
-  stone.ctx.fillRect(15, 0, 1, 32);
-  stone.ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
-  stone.ctx.fillRect(1, 16, 14, 1);
-  stone.ctx.fillRect(17, 1, 14, 1);
-  stone.ctx.fillStyle = '#536072';
-  for (const [bx, by] of [
-    [3, 3],
-    [27, 3],
-    [3, 27],
-    [27, 27],
-  ]) {
-    stone.ctx.fillRect(bx, by, 2, 2);
-  }
+  stone.ctx.fillRect(0, 7, 16, 1);
+  stone.ctx.fillRect(7, 0, 1, 16);
+  stone.ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  stone.ctx.fillRect(1, 8, 6, 1);
+  stone.ctx.fillRect(8, 1, 7, 1);
   const stoneTex = trackTex(stone.canvas);
 
-  // Cobble (interlocking armored hex-style masonry)
-  const cobble = makeCanvas();
-  drawNoisyBlock(cobble.ctx, [126, 136, 150], 22, 43, 0.18, true);
+  // 16x16 Cobble
+  const cobble = makeCanvas(16);
+  drawNoisyBlock(cobble.ctx, [126, 136, 150], 20, 43, 0.16, true);
   cobble.ctx.fillStyle = '#475161';
-  cobble.ctx.fillRect(0, 10, 32, 1);
-  cobble.ctx.fillRect(0, 21, 32, 1);
-  cobble.ctx.fillRect(14, 0, 1, 10);
-  cobble.ctx.fillRect(6, 11, 1, 10);
-  cobble.ctx.fillRect(22, 11, 1, 10);
-  cobble.ctx.fillRect(16, 22, 1, 10);
+  cobble.ctx.fillRect(0, 5, 16, 1);
+  cobble.ctx.fillRect(0, 10, 16, 1);
+  cobble.ctx.fillRect(7, 0, 1, 5);
+  cobble.ctx.fillRect(3, 6, 1, 4);
+  cobble.ctx.fillRect(11, 6, 1, 4);
   const cobbleTex = trackTex(cobble.canvas);
 
-  // Deepslate (dark gunmetal mech hull plating)
-  const deep = makeCanvas();
-  drawNoisyBlock(deep.ctx, [56, 66, 84], 16, 53, 0.22, true);
+  // 16x16 Deepslate
+  const deep = makeCanvas(16);
+  drawNoisyBlock(deep.ctx, [56, 66, 84], 14, 53, 0.2, true);
   deep.ctx.fillStyle = '#1f2633';
-  deep.ctx.fillRect(0, 15, 32, 2);
-  deep.ctx.fillRect(15, 0, 2, 16);
+  deep.ctx.fillRect(0, 7, 16, 1);
+  deep.ctx.fillRect(7, 0, 1, 8);
   deep.ctx.fillStyle = '#6c7e9b';
-  deep.ctx.fillRect(4, 4, 8, 2);
-  deep.ctx.fillRect(20, 20, 8, 2);
+  deep.ctx.fillRect(2, 2, 4, 1);
+  deep.ctx.fillRect(10, 10, 4, 1);
   const deepTex = trackTex(deep.canvas);
 
-  // Wood log (reinforced timber rib)
-  const log = makeCanvas();
-  drawNoisyBlock(log.ctx, [106, 72, 44], 18, 61, 0.12);
-  for (let x = 4; x < 32; x += 6) {
+  // 16x16 Wood log
+  const log = makeCanvas(16);
+  drawNoisyBlock(log.ctx, [106, 72, 44], 16, 61, 0.12);
+  for (let x = 2; x < 16; x += 3) {
     log.ctx.fillStyle = '#4c301a';
-    log.ctx.fillRect(x, 0, 2, 32);
+    log.ctx.fillRect(x, 0, 1, 16);
   }
-  log.ctx.fillStyle = '#6b7280';
-  log.ctx.fillRect(0, 14, 32, 3);
   const logTex = trackTex(log.canvas);
 
-  // Oak Planks (composite ribbed decking)
-  const planks = makeCanvas();
-  drawNoisyBlock(planks.ctx, [180, 134, 78], 16, 71, 0.12, true);
+  // 16x16 Oak Planks
+  const planks = makeCanvas(16);
+  drawNoisyBlock(planks.ctx, [180, 134, 78], 14, 71, 0.12, true);
   planks.ctx.fillStyle = '#6d4b26';
-  for (let y = 7; y < 32; y += 8) planks.ctx.fillRect(0, y, 32, 1);
-  planks.ctx.fillRect(16, 0, 1, 8);
-  planks.ctx.fillRect(6, 8, 1, 8);
-  planks.ctx.fillRect(24, 16, 1, 8);
-  planks.ctx.fillRect(12, 24, 1, 8);
+  for (let y = 3; y < 16; y += 4) planks.ctx.fillRect(0, y, 16, 1);
+  planks.ctx.fillRect(8, 0, 1, 4);
+  planks.ctx.fillRect(3, 4, 1, 4);
+  planks.ctx.fillRect(12, 8, 1, 4);
   const planksTex = trackTex(planks.canvas);
 
-  // End Stone (ceramic composite armor plate)
-  const endstone = makeCanvas();
-  drawNoisyBlock(endstone.ctx, [218, 214, 168], 20, 83, 0.14, true);
-  for (let i = 0; i < 32; i++) {
-    endstone.ctx.fillStyle = i % 2 === 0 ? '#b7b382' : '#ece9c2';
-    endstone.ctx.fillRect((i * 9) % 28 + 1, (i * 13) % 28 + 1, 3, 2);
-  }
+  // 16x16 End Stone
+  const endstone = makeCanvas(16);
+  drawNoisyBlock(endstone.ctx, [218, 214, 168], 18, 83, 0.14, true);
   const endstoneTex = trackTex(endstone.canvas);
 
-  // Obsidian (dark crystalline carbon armor)
-  const obsidian = makeCanvas();
-  drawNoisyBlock(obsidian.ctx, [28, 20, 46], 14, 97, 0.2, true);
+  // 16x16 Obsidian
+  const obsidian = makeCanvas(16);
+  drawNoisyBlock(obsidian.ctx, [28, 20, 46], 12, 97, 0.18, true);
   const rO = seededRand(99);
-  for (let i = 0; i < 34; i++) {
+  for (let i = 0; i < 14; i++) {
     obsidian.ctx.fillStyle = rO() > 0.45 ? '#6d44ad' : '#181028';
-    obsidian.ctx.fillRect(Math.floor(rO() * 28) + 1, Math.floor(rO() * 28) + 1, 3, 2);
+    obsidian.ctx.fillRect(Math.floor(rO() * 14) + 1, Math.floor(rO() * 14) + 1, 2, 1);
   }
   const obsidianTex = trackTex(obsidian.canvas);
 
-  // Team mech composite wool blocks
+  // 16x16 Neutral tintable block texture for single InstancedMesh placed blocks
+  const neutralBlock = makeCanvas(16);
+  drawNoisyBlock(neutralBlock.ctx, [232, 232, 232], 14, 111, 0.16, true);
+  neutralBlock.ctx.fillStyle = 'rgba(255,255,255,0.22)';
+  neutralBlock.ctx.fillRect(2, 2, 12, 1);
+  neutralBlock.ctx.fillRect(2, 2, 1, 12);
+  neutralBlock.ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  neutralBlock.ctx.fillRect(2, 13, 12, 1);
+  neutralBlock.ctx.fillRect(13, 2, 1, 12);
+  const neutralBlockTex = trackTex(neutralBlock.canvas);
+
+  // 16x16 Team wools
   const makeWool = (rgb: [number, number, number], seed: number) => {
-    const c = makeCanvas();
-    drawNoisyBlock(c.ctx, rgb, 16, seed, 0.16, true);
+    const c = makeCanvas(16);
+    drawNoisyBlock(c.ctx, rgb, 14, seed, 0.16, true);
     c.ctx.fillStyle = 'rgba(255,255,255,0.16)';
-    c.ctx.fillRect(4, 4, 24, 2);
-    c.ctx.fillRect(4, 4, 2, 24);
+    c.ctx.fillRect(2, 2, 12, 1);
+    c.ctx.fillRect(2, 2, 1, 12);
     c.ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    c.ctx.fillRect(4, 26, 24, 2);
-    c.ctx.fillRect(26, 4, 2, 24);
+    c.ctx.fillRect(2, 13, 12, 1);
+    c.ctx.fillRect(13, 2, 1, 12);
     return trackTex(c.canvas);
   };
 
@@ -244,33 +240,33 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const woolYellowTex = makeWool([236, 188, 36], 107);
   const woolGreenTex = makeWool([42, 198, 98], 109);
 
-  // Forge plate
-  const forge = makeCanvas();
-  drawNoisyBlock(forge.ctx, [72, 78, 92], 14, 121, 0.22, true);
+  // 16x16 Forge plate
+  const forge = makeCanvas(16);
+  drawNoisyBlock(forge.ctx, [72, 78, 92], 12, 121, 0.2, true);
   forge.ctx.strokeStyle = '#f2c15a';
-  forge.ctx.lineWidth = 3;
-  forge.ctx.strokeRect(4, 4, 24, 24);
+  forge.ctx.lineWidth = 2;
+  forge.ctx.strokeRect(2, 2, 12, 12);
   forge.ctx.fillStyle = '#333a48';
-  forge.ctx.fillRect(8, 8, 16, 16);
+  forge.ctx.fillRect(4, 4, 8, 8);
   forge.ctx.fillStyle = '#ffd56e';
-  forge.ctx.fillRect(13, 13, 6, 6);
+  forge.ctx.fillRect(6, 6, 4, 4);
   const forgeTex = trackTex(forge.canvas);
 
-  // Ore / Energy core shrine blocks
+  // 16x16 Ore / Energy core shrine blocks
   const makeGemBlock = (outer: string, mid: string, core: string, hi: string) => {
-    const c = makeCanvas();
+    const c = makeCanvas(16);
     c.ctx.fillStyle = outer;
-    c.ctx.fillRect(0, 0, 32, 32);
+    c.ctx.fillRect(0, 0, 16, 16);
     c.ctx.fillStyle = mid;
-    c.ctx.fillRect(2, 2, 28, 28);
+    c.ctx.fillRect(1, 1, 14, 14);
     c.ctx.fillStyle = core;
-    c.ctx.fillRect(5, 5, 22, 22);
+    c.ctx.fillRect(3, 3, 10, 10);
     c.ctx.fillStyle = hi;
-    c.ctx.fillRect(7, 7, 10, 4);
-    c.ctx.fillRect(7, 7, 4, 12);
+    c.ctx.fillRect(4, 4, 5, 2);
+    c.ctx.fillRect(4, 4, 2, 6);
     c.ctx.fillStyle = 'rgba(0,0,0,0.22)';
-    c.ctx.fillRect(2, 15, 28, 2);
-    c.ctx.fillRect(15, 2, 2, 28);
+    c.ctx.fillRect(1, 7, 14, 1);
+    c.ctx.fillRect(7, 1, 1, 14);
     return trackTex(c.canvas);
   };
 
@@ -278,17 +274,17 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const diamondBlockTex = makeGemBlock('#136985', '#2ec4e8', '#7cf0ff', '#e0fbff');
   const emeraldBlockTex = makeGemBlock('#0f6333', '#22b862', '#52f295', '#d0ffe2');
 
-  // Lantern
-  const lantern = makeCanvas();
+  // 16x16 Lantern
+  const lantern = makeCanvas(16);
   lantern.ctx.fillStyle = '#2d3340';
-  lantern.ctx.fillRect(0, 0, 32, 32);
+  lantern.ctx.fillRect(0, 0, 16, 16);
   lantern.ctx.fillStyle = '#ffcb6b';
-  lantern.ctx.fillRect(4, 4, 24, 24);
+  lantern.ctx.fillRect(2, 2, 12, 12);
   lantern.ctx.fillStyle = '#fff8dc';
-  lantern.ctx.fillRect(8, 8, 16, 16);
+  lantern.ctx.fillRect(4, 4, 8, 8);
   lantern.ctx.fillStyle = '#3b4252';
-  lantern.ctx.fillRect(15, 4, 2, 24);
-  lantern.ctx.fillRect(4, 15, 24, 2);
+  lantern.ctx.fillRect(7, 2, 1, 12);
+  lantern.ctx.fillRect(2, 7, 12, 1);
   const lanternTex = trackTex(lantern.canvas);
 
   // Soft contact shadow radial texture
@@ -306,6 +302,28 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const grassTopMat = trackMat(new THREE.MeshLambertMaterial({ map: grassTopTex }));
   const dirtMat = trackMat(new THREE.MeshLambertMaterial({ map: dirtTex }));
   const grassMat = [grassSideMat, grassSideMat, grassTopMat, dirtMat, grassSideMat, grassSideMat];
+
+  const textures: Record<string, THREE.CanvasTexture> = {
+    grass_top: grassTopTex,
+    grass_side: grassSideTex,
+    dirt: dirtTex,
+    stone: stoneTex,
+    cobble: cobbleTex,
+    deepslate: deepTex,
+    wood_log: logTex,
+    planks: planksTex,
+    endstone: endstoneTex,
+    obsidian: obsidianTex,
+    wool_red: woolRedTex,
+    wool_blue: woolBlueTex,
+    wool_yellow: woolYellowTex,
+    wool_green: woolGreenTex,
+    forge_plate: forgeTex,
+    gold_block: goldBlockTex,
+    diamond_block: diamondBlockTex,
+    emerald_block: emeraldBlockTex,
+    lantern: lanternTex,
+  };
 
   const blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]> = {
     grass: grassMat,
@@ -371,9 +389,29 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     bed_green: trackMat(new THREE.MeshLambertMaterial({ map: woolGreenTex })),
   };
 
+  const placedBlockMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex }));
+
+  const makeTiledMaterial = (texKey: string, repeatX: number, repeatY: number): THREE.MeshLambertMaterial => {
+    const base = textures[texKey] ?? stoneTex;
+    const cloned = new THREE.CanvasTexture(base.image as HTMLCanvasElement);
+    cloned.magFilter = THREE.NearestFilter;
+    cloned.minFilter = THREE.NearestFilter;
+    cloned.generateMipmaps = false;
+    cloned.wrapS = THREE.RepeatWrapping;
+    cloned.wrapT = THREE.RepeatWrapping;
+    cloned.colorSpace = THREE.SRGBColorSpace;
+    cloned.repeat.set(repeatX, repeatY);
+    cloned.needsUpdate = true;
+    createdTextures.push(cloned);
+    return trackMat(new THREE.MeshLambertMaterial({ map: cloned }));
+  };
+
   return {
     blocks,
+    textures,
+    placedBlockMat,
     contactShadowTex,
+    makeTiledMaterial,
     dispose: () => {
       createdTextures.forEach((t) => t.dispose());
       createdMaterials.forEach((m) => m.dispose());

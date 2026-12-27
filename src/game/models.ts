@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { MaterialBank } from './textures';
 import { ArmorTier, BlockType, ResourceType, SwordTier, TEAM_CONFIGS, TeamId } from './types';
+import { IslandColliderGroup, TerrainSlab } from './world';
 
 export function enableFrustumCulling(root: THREE.Object3D) {
   root.traverse((obj) => {
@@ -34,42 +36,136 @@ export const BLOCK_SIMPLE_COLORS: Record<BlockType, number> = {
   bed_green: 0x2ac662,
 };
 
-export const sharedChunkLodMat = new THREE.MeshLambertMaterial({
-  vertexColors: true,
-  flatShading: true,
-});
+function makeWorldTiledBoxGeometry(sx: number, sy: number, sz: number, cx: number, cy: number, cz: number): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(sx, sy, sz);
+  const uv = geo.getAttribute('uv');
+  // BoxGeometry vertex layout: 6 faces * 4 vertices = 24
+  // 0..3: +X (Z x Y), 4..7: -X (Z x Y), 8..11: +Y (X x Z), 12..15: -Y (X x Z), 16..19: +Z (X x Y), 20..23: -Z (X x Y)
+  for (let i = 0; i < 8; i++) {
+    uv.setXY(i, uv.getX(i) * sz, uv.getY(i) * sy);
+  }
+  for (let i = 8; i < 16; i++) {
+    uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sz);
+  }
+  for (let i = 16; i < 24; i++) {
+    uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sy);
+  }
+  uv.needsUpdate = true;
+  geo.translate(cx, cy, cz);
+  return geo;
+}
 
-export function buildStaticChunkSimplifiedMesh(
-  blocks: ReadonlyArray<{ x: number; y: number; z: number; type: BlockType }>,
-  unitBoxGeo: THREE.BoxGeometry,
-): { mesh: THREE.Mesh; dominantColor: number } | null {
-  const parts: ColoredPart[] = [];
-  let dominantColor = 0x8490a0;
-  let bestWeight = -1;
-  const counts = new Map<number, number>();
+function makeTopSlabGeometry(sx: number, sy: number, sz: number, cx: number, cy: number, cz: number): THREE.BufferGeometry {
+  const geo = new THREE.BoxGeometry(sx, sy, sz);
+  const uv = geo.getAttribute('uv');
+  // Compensate side face UVs so texture with repeat(sx, sz) renders 1:1 block pixels on top AND sides
+  for (let i = 0; i < 8; i++) {
+    uv.setXY(i, uv.getX(i) * (sz / sx), uv.getY(i) * (sy / sz));
+  }
+  for (let i = 16; i < 24; i++) {
+    uv.setXY(i, uv.getX(i), uv.getY(i) * (sy / sz));
+  }
+  uv.needsUpdate = true;
+  geo.translate(cx, cy, cz);
+  return geo;
+}
 
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    // LOD1 (40-90u) drops small decorative cubes (lanterns, glass trims)
-    if (b.type === 'lantern' || b.type === 'glass_trim') continue;
-    const col = BLOCK_SIMPLE_COLORS[b.type] ?? 0x8490a0;
-    parts.push({ geo: unitBoxGeo, color: col, px: b.x + 0.5, py: b.y + 0.5, pz: b.z + 0.5 });
-    // Prefer top-surface color (y >= 0) for the far LOD2 proxy silhouette
-    const weight = (counts.get(col) ?? 0) + (b.y >= 0 ? 3 : 1);
-    counts.set(col, weight);
-    if (weight > bestWeight) {
-      bestWeight = weight;
-      dominantColor = col;
+/**
+ * Builds each island from a few merged stepped slab meshes (top tiled slab + merged dirt/stone/deepslate steps + structures)
+ * with 16x16 NearestFilter CanvasTextures and MeshLambertMaterial.
+ */
+export function buildArenaIslandMeshes(
+  colliders: IslandColliderGroup[],
+  materials: MaterialBank,
+): { groups: THREE.Group[]; disposables: THREE.BufferGeometry[] } {
+  const groups: THREE.Group[] = [];
+  const disposables: THREE.BufferGeometry[] = [];
+
+  for (let ii = 0; ii < colliders.length; ii++) {
+    const isl = colliders[ii];
+    const group = new THREE.Group();
+    group.name = `island_${isl.id}`;
+
+    const groupedByType = new Map<BlockType, TerrainSlab[]>();
+
+    for (let si = 0; si < isl.slabs.length; si++) {
+      const sl = isl.slabs[si];
+      const sx = sl.maxX - sl.minX;
+      const sy = sl.maxY - sl.minY;
+      const sz = sl.maxZ - sl.minZ;
+      if (sx <= 0 || sy <= 0 || sz <= 0) continue;
+
+      if (sl.role === 'top') {
+        const texKey = sl.type === 'grass' ? 'grass_top' : sl.type;
+        const topMat = materials.makeTiledMaterial(texKey, sx, sz);
+        const topGeo = makeTopSlabGeometry(
+          sx,
+          sy,
+          sz,
+          (sl.minX + sl.maxX) * 0.5,
+          (sl.minY + sl.maxY) * 0.5,
+          (sl.minZ + sl.maxZ) * 0.5,
+        );
+        disposables.push(topGeo);
+        const topMesh = new THREE.Mesh(topGeo, topMat);
+        topMesh.castShadow = false;
+        topMesh.receiveShadow = false;
+        topMesh.frustumCulled = true;
+        group.add(topMesh);
+        continue;
+      }
+
+      let arr = groupedByType.get(sl.type);
+      if (!arr) {
+        arr = [];
+        groupedByType.set(sl.type, arr);
+      }
+      arr.push(sl);
     }
+
+    for (const [type, slabList] of groupedByType.entries()) {
+      const parts: THREE.BufferGeometry[] = [];
+      for (let i = 0; i < slabList.length; i++) {
+        const sl = slabList[i];
+        const sx = sl.maxX - sl.minX;
+        const syRaw = sl.maxY - sl.minY;
+        const sz = sl.maxZ - sl.minZ;
+        // Offset inlaid floor pads slightly (+0.025) so they never Z-fight with the top grass slab
+        const isInlaidPad = sl.role === 'pad' && sl.minY === 0 && sl.maxY === 1;
+        const sy = isInlaidPad ? syRaw + 0.03 : syRaw;
+        const cy = (sl.minY + sl.maxY) * 0.5 + (isInlaidPad ? 0.015 : 0);
+        const box = makeWorldTiledBoxGeometry(
+          sx,
+          sy,
+          sz,
+          (sl.minX + sl.maxX) * 0.5,
+          cy,
+          (sl.minZ + sl.maxZ) * 0.5,
+        );
+        parts.push(box);
+      }
+
+      const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
+      if (parts.length > 1) {
+        for (let p = 0; p < parts.length; p++) parts[p].dispose();
+      }
+      merged.computeBoundingSphere();
+      disposables.push(merged);
+
+      const rawMat = materials.blocks[type];
+      const mat = Array.isArray(rawMat) ? rawMat[2] : rawMat;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.frustumCulled = true;
+      group.add(mesh);
+    }
+
+    enableFrustumCulling(group);
+    groups.push(group);
   }
 
-  if (parts.length === 0) return null;
-  const mergedGeo = mergeColoredParts(parts);
-  const mesh = new THREE.Mesh(mergedGeo, sharedChunkLodMat);
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.frustumCulled = true;
-  return { mesh, dominantColor };
+  return { groups, disposables };
 }
 
 interface ColoredPart {
@@ -125,7 +221,7 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
 }
 
 export function buildSkyDome(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(180, 16, 12);
+  const geo = new THREE.SphereGeometry(460, 16, 12);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -171,7 +267,7 @@ export function buildSkyDome(): THREE.Mesh {
     `,
   });
   const dome = new THREE.Mesh(geo, mat);
-  dome.frustumCulled = true;
+  dome.frustumCulled = false;
   return dome;
 }
 
