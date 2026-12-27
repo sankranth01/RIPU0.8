@@ -1,9 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { sfx } from './audio';
 import {
   BotRig,
@@ -13,8 +8,8 @@ import {
   buildBotModel,
   buildFirstPersonViewModel,
   buildNpcModel,
-  buildPickupMesh,
   buildSkyDome,
+  getPickupInstancedAssets,
 } from './models';
 import {
   applyShopPurchase,
@@ -28,6 +23,7 @@ import {
 } from './rules';
 import { MaterialBank, createMaterialBank } from './textures';
 import {
+  ArmorTier,
   BlockType,
   BotRole,
   DEFAULT_INVENTORY,
@@ -40,8 +36,10 @@ import {
   Inventory,
   KillFeedEvent,
   PLAYER_TEAM,
+  PickaxeTier,
   ResourceType,
   SHOP_ITEMS,
+  SwordTier,
   TEAM_CONFIGS,
   TEAM_ORDER,
   TargetInfo,
@@ -49,11 +47,19 @@ import {
   TeamState,
   UpgradeId,
 } from './types';
+import {
+  BRIDGE_PLACE_INTERVAL,
+  CROUCH_HEIGHT_DROP,
+  MAX_PLACE_REACH,
+  resolveBlockPlacement,
+} from './bridging';
 import { VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
 
 const PLAYER_HALF_W = 0.3;
 const PLAYER_HEIGHT = 1.75;
+const CROUCH_HEIGHT = PLAYER_HEIGHT - CROUCH_HEIGHT_DROP;
 const EYE_HEIGHT = 1.56;
+const CROUCH_EYE_HEIGHT = EYE_HEIGHT - CROUCH_HEIGHT_DROP;
 const GRAVITY = 28;
 const JUMP_VEL = 9.4;
 const WALK_SPEED = 5.6;
@@ -87,6 +93,9 @@ interface BotEntity {
   bridgeCooldown: number;
   buyCooldown: number;
   hitFlash: number;
+  hitFlashActive: boolean;
+  lastArmor?: ArmorTier;
+  lastSword?: SwordTier;
   swingAnim: number;
   walkPhase: number;
   targetIslandIdx: number;
@@ -101,7 +110,16 @@ interface PickupEntity {
   y: number;
   z: number;
   age: number;
-  mesh: THREE.Object3D;
+}
+
+interface CloudInstanceData {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+  h: number;
+  d: number;
+  speed: number;
 }
 
 interface ProjectileEntity {
@@ -129,15 +147,27 @@ interface ParticleState {
   life: number;
   maxLife: number;
   scale: number;
-  color: THREE.Color;
 }
 
-// Pre-allocated scratch math helpers (zero GC inside render loop)
+const MAX_PIXEL_RATIO = 1.0;
+const MOBILE_PIXEL_RATIO = 0.85;
+const PARTICLE_POOL_SIZE = 60;
+const PARTICLE_BASE_SIZE = 0.18;
+const PICKUP_POOL_CAPACITY = 48;
+const BED_DEFEND_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0, 1],
+  [0, -1],
+  [1, 0],
+  [-1, 0],
+];
+
+// Pre-allocated scratch math helpers (zero GC inside render/physics loop)
 const _mat4 = new THREE.Matrix4();
 const _vec3 = new THREE.Vector3();
-const _vec3B = new THREE.Vector3();
 const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3(1, 1, 1);
+const _color = new THREE.Color();
 
 const BOT_NAMES: Record<TeamId, string[]> = {
   red: ['BlazeK', 'RubyRush', 'EmberFox', 'CrimsonV'],
@@ -161,28 +191,59 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function detectMobileDevice(): boolean {
+  try {
+    return Boolean(
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export class BedWarsEngine {
   private container: HTMLElement;
   private onHudUpdate: (snap: GameHudSnapshot) => void;
   private isSoftwareGl: boolean;
+  private isMobileDevice: boolean;
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private bloomFailed = false;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private materials: MaterialBank;
   private world: VoxelWorld = new VoxelWorld();
 
   private voxelMeshes: Map<BlockType, THREE.InstancedMesh> = new Map();
-  private bedMeshes: Map<TeamId, THREE.Group> = new Map();
-  private cloudGroups: THREE.Group[] = [];
+  private placedVoxelMeshes: Map<BlockType, THREE.InstancedMesh> = new Map();
+  private bedMeshes: Map<TeamId, THREE.Object3D> = new Map();
+  private cloudMesh!: THREE.InstancedMesh;
+  private cloudMat!: THREE.MeshLambertMaterial;
+  private cloudData: CloudInstanceData[] = [];
   private shrineCrystals: THREE.Object3D[] = [];
+  private npcLabels: THREE.Object3D[] = [];
   private viewModel: ViewModelRig;
+  private lastVmSword: SwordTier | null = null;
+  private lastVmPick: PickaxeTier | null = null;
   private selectionBox: THREE.LineSegments;
   private particleMesh: THREE.InstancedMesh;
+  private particleMat: THREE.MeshLambertMaterial;
   private particles: ParticleState[] = [];
   private particleCursor = 0;
+  private activeParticleCount = 0;
+  private projectileGeos: Record<ProjectileEntity['kind'], THREE.BufferGeometry>;
+  private projectileMats: Record<ProjectileEntity['kind'], THREE.Material>;
+  private pickupMeshes: Record<ResourceType, THREE.InstancedMesh>;
+  private pickupCounts: Record<ResourceType, number> = {
+    iron: 0,
+    gold: 0,
+    diamond: 0,
+    emerald: 0,
+  };
+  private projectilePool: Record<ProjectileEntity['kind'], THREE.Mesh[]> = {
+    fireball: [],
+    pearl: [],
+    arrow: [],
+  };
 
   private boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
@@ -235,6 +296,11 @@ export class BedWarsEngine {
   private pTarget: TargetInfo | null = null;
   private pNearNpc: 'shop' | 'upgrade' | null = null;
   private pHitMarker = 0;
+  private pCrouchToggled = false;
+  private pEyeOffset = EYE_HEIGHT;
+  private pCurHeight = PLAYER_HEIGHT;
+  private pMoveWishX = 0;
+  private pMoveWishZ = 0;
 
   // Entities
   private bots: BotEntity[] = [];
@@ -260,7 +326,9 @@ export class BedWarsEngine {
   // Input state
   private keys = new Set<string>();
   private mouseLeft = false;
+  private mouseRightHeld = false;
   private mouseRightPending = false;
+  private bridgePlaceCd = 0;
   private pointerLocked = false;
   private dragLookActive = false;
   private lookPointerId: number | null = null;
@@ -272,6 +340,7 @@ export class BedWarsEngine {
 
   // Loop
   private frameId = 0;
+  private tickScheduled = false;
   private disposed = false;
   private lastTime = 0;
   private hudEmitAccum = 0;
@@ -283,6 +352,7 @@ export class BedWarsEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareGl();
+    this.isMobileDevice = detectMobileDevice();
 
     try {
       const saved = localStorage.getItem(BEST_WINS_KEY);
@@ -294,15 +364,14 @@ export class BedWarsEngine {
     this.teams = this.createInitialTeams();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.95;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.setPixelRatio(this.getPixelRatio());
+    this.renderer.shadowMap.enabled = false;
     const initW = container.clientWidth || window.innerWidth;
     const initH = Math.max(1, container.clientHeight || window.innerHeight);
     this.renderer.setSize(initW, initH);
@@ -311,88 +380,79 @@ export class BedWarsEngine {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.touchAction = 'none';
     this.renderer.domElement.tabIndex = 0;
+    (this.renderer.domElement as unknown as { __bedwarsEngine?: BedWarsEngine }).__bedwarsEngine = this;
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x74b2eb);
-    this.scene.fog = new THREE.Fog(0x9ccbf5, 92, 285);
+    this.scene.fog = new THREE.Fog(0x9ccbf5, 68, 175);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.36;
-    pmrem.dispose();
-
-    this.camera = new THREE.PerspectiveCamera(72, initW / initH, 0.1, 680);
+    this.camera = new THREE.PerspectiveCamera(72, initW / initH, 0.1, 220);
     this.scene.add(this.camera);
 
-    // Emissive selective bloom postprocessing pipeline (ACES tone-mapped)
-    try {
-      const composer = new EffectComposer(this.renderer);
-      composer.setSize(initW, initH);
-      composer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-      const renderPass = new RenderPass(this.scene, this.camera);
-      const bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(initW * 0.5)), Math.max(1, Math.floor(initH * 0.5))),
-        0.26, // strength: crisp glowing halo without washout
-        0.34, // radius: tight selective falloff around emissive cores
-        1.18, // threshold: strictly HDR emissive beacons/crystals/visors/cores
-      );
-      const outputPass = new OutputPass();
-      composer.addPass(renderPass);
-      composer.addPass(bloomPass);
-      composer.addPass(outputPass);
-      this.composer = composer;
-      this.bloomPass = bloomPass;
-    } catch {
-      this.composer = null;
-      this.bloomPass = null;
-    }
-
-    // Lighting rig: warm sunlit key casting soft shadows + cool sky/ground hemisphere fill + crisp rim
-    const hemi = new THREE.HemisphereLight(0xbde0ff, 0x3b583a, 0.56);
+    // Minimal 2-light rig: HemisphereLight + single DirectionalLight (zero PointLights, zero PMREM, zero shadows)
+    const hemi = new THREE.HemisphereLight(0xd4ecff, 0x4b6b48, 0.95);
     this.scene.add(hemi);
 
-    const sun = new THREE.DirectionalLight(0xffecc7, 1.55);
+    const sun = new THREE.DirectionalLight(0xfff1d6, 1.45);
     sun.position.set(52, 82, 46);
-    sun.castShadow = true;
-    const shSize = this.isSoftwareGl ? 1024 : 2048;
-    sun.shadow.mapSize.width = shSize;
-    sun.shadow.mapSize.height = shSize;
-    sun.shadow.camera.near = 10;
-    sun.shadow.camera.far = 210;
-    sun.shadow.camera.left = -74;
-    sun.shadow.camera.right = 74;
-    sun.shadow.camera.top = 74;
-    sun.shadow.camera.bottom = -74;
-    sun.shadow.bias = -0.0005;
-    sun.shadow.normalBias = 0.04;
-    sun.shadow.radius = 3.5;
+    sun.castShadow = false;
     this.scene.add(sun);
-
-    const rim = new THREE.DirectionalLight(0x7cc4ff, 0.4);
-    rim.position.set(-48, 28, -50);
-    this.scene.add(rim);
 
     // Sky dome
     this.scene.add(buildSkyDome());
 
-    // Procedural material library
+    // Procedural material library (all MeshLambertMaterial)
     this.materials = createMaterialBank(this.renderer);
 
-    // Voxel clouds floating gracefully around arena
+    // Instanced voxel clouds (1 draw call total)
     this.buildClouds();
 
-    // Floating crystals atop Center Emerald & Diamond shrines
+    // Floating crystals atop Center Emerald & Diamond shrines + NPC landmarks
     this.buildShrineCrystals();
 
-    // Pooled instanced particle ring buffer (160 cubes)
-    const pGeo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
-    const pMat = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.1 });
-    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, 160);
+    // Instanced pickup batches (max 4 draw calls total across entire map)
+    const pAssets = getPickupInstancedAssets();
+    const makePickupBatch = (type: ResourceType) => {
+      const m = new THREE.InstancedMesh(pAssets[type].geometry, pAssets[type].material, PICKUP_POOL_CAPACITY);
+      m.frustumCulled = false;
+      m.castShadow = false;
+      m.receiveShadow = false;
+      m.count = 0;
+      m.visible = false;
+      this.scene.add(m);
+      return m;
+    };
+    this.pickupMeshes = {
+      iron: makePickupBatch('iron'),
+      gold: makePickupBatch('gold'),
+      diamond: makePickupBatch('diamond'),
+      emerald: makePickupBatch('emerald'),
+    };
+
+    // Shared projectile geometries & lightweight MeshLambertMaterial/MeshBasicMaterial
+    this.projectileGeos = {
+      fireball: new THREE.DodecahedronGeometry(0.28, 0),
+      pearl: new THREE.OctahedronGeometry(0.2, 1),
+      arrow: new THREE.BoxGeometry(0.1, 0.1, 0.65),
+    };
+    this.projectileMats = {
+      fireball: new THREE.MeshLambertMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 0.95 }),
+      pearl: new THREE.MeshLambertMaterial({ color: 0x0f766e, emissive: 0x14b8a6, emissiveIntensity: 0.85 }),
+      arrow: new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
+    };
+
+    // Pooled instanced particle ring buffer (<= 60 active, shared boxGeo + MeshLambertMaterial)
+    this.particleMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.particleMesh = new THREE.InstancedMesh(this.boxGeo, this.particleMat, PARTICLE_POOL_SIZE);
     this.particleMesh.frustumCulled = false;
-    this.particleMesh.count = 160;
-    for (let i = 0; i < 160; i++) {
+    this.particleMesh.castShadow = false;
+    this.particleMesh.receiveShadow = false;
+    this.particleMesh.count = PARTICLE_POOL_SIZE;
+    this.particleMesh.visible = false;
+    _color.setHex(0xffffff);
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
       this.particles.push({
         active: false,
         x: 0,
@@ -404,11 +464,10 @@ export class BedWarsEngine {
         life: 0,
         maxLife: 1,
         scale: 0,
-        color: new THREE.Color(0xffffff),
       });
       _mat4.makeTranslation(0, -999, 0);
       this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, new THREE.Color(0xffffff));
+      this.particleMesh.setColorAt(i, _color);
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
     this.scene.add(this.particleMesh);
@@ -458,15 +517,11 @@ export class BedWarsEngine {
   }
 
   private buildClouds() {
-    const cloudMat = new THREE.MeshStandardMaterial({
+    this.cloudMat = new THREE.MeshLambertMaterial({
       color: 0xdce8f4,
-      roughness: 0.98,
-      metalness: 0.0,
       transparent: true,
       opacity: 0.86,
-      flatShading: true,
     });
-    const puffGeo = new THREE.BoxGeometry(1, 1, 1);
     const positions = [
       [-60, 26, -55],
       [48, 28, -42],
@@ -479,70 +534,69 @@ export class BedWarsEngine {
       [0, 34, -18],
       [18, 30, 14],
     ];
+    this.cloudMesh = new THREE.InstancedMesh(this.boxGeo, this.cloudMat, positions.length * 2);
+    this.cloudMesh.frustumCulled = false;
+    this.cloudMesh.castShadow = false;
+    this.cloudMesh.receiveShadow = false;
+
     for (let i = 0; i < positions.length; i++) {
-      const g = new THREE.Group();
       const [px, py, pz] = positions[i];
       const w = 10 + (i % 3) * 4;
       const d = 6 + (i % 2) * 3;
-      const main = new THREE.Mesh(puffGeo, cloudMat);
-      main.scale.set(w, 2.2, d);
-      g.add(main);
-      const top = new THREE.Mesh(puffGeo, cloudMat);
-      top.scale.set(w * 0.58, 1.8, d * 0.6);
-      top.position.set(1.5, 1.4, -0.5);
-      g.add(top);
-      g.position.set(px, py, pz);
-      this.scene.add(g);
-      this.cloudGroups.push(g);
+      const speed = 0.45 + (i % 3) * 0.15;
+      this.cloudData.push({ x: px, y: py, z: pz, w, h: 2.2, d, speed });
+      this.cloudData.push({ x: px + 1.5, y: py + 1.4, z: pz - 0.5, w: w * 0.58, h: 1.8, d: d * 0.6, speed });
     }
+    this.updateCloudMatrices();
+    this.scene.add(this.cloudMesh);
+  }
+
+  private updateCloudMatrices() {
+    _quat.identity();
+    for (let i = 0; i < this.cloudData.length; i++) {
+      const c = this.cloudData[i];
+      _vec3.set(c.x, c.y, c.z);
+      _scale.set(c.w, c.h, c.d);
+      _mat4.compose(_vec3, _quat, _scale);
+      this.cloudMesh.setMatrixAt(i, _mat4);
+    }
+    this.cloudMesh.instanceMatrix.needsUpdate = true;
   }
 
   private buildShrineCrystals() {
-    // Center emerald floating crystal
-    const emMat = new THREE.MeshStandardMaterial({
+    const emMat = new THREE.MeshLambertMaterial({
       color: 0x34d399,
       emissive: 0x10b981,
-      emissiveIntensity: 2.1,
-      roughness: 0.12,
-      metalness: 0.35,
+      emissiveIntensity: 0.9,
       flatShading: true,
     });
     const emGroup = new THREE.Group();
     const emCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.92, 0), emMat);
     emCrystal.scale.y = 1.5;
     const emHalo = new THREE.Mesh(
-      new THREE.TorusGeometry(1.55, 0.08, 6, 16),
+      new THREE.TorusGeometry(1.55, 0.08, 6, 14),
       new THREE.MeshBasicMaterial({ color: 0x34d399 }),
     );
     emHalo.rotation.x = Math.PI * 0.42;
-    const emHalo2 = new THREE.Mesh(
-      new THREE.TorusGeometry(1.95, 0.05, 6, 16),
-      new THREE.MeshBasicMaterial({ color: 0x6ee7b7 }),
-    );
-    emHalo2.rotation.x = -Math.PI * 0.35;
-    emHalo2.rotation.y = Math.PI * 0.25;
-    emGroup.add(emCrystal, emHalo, emHalo2);
+    emGroup.add(emCrystal, emHalo);
     emGroup.position.set(0.5, 11.4, 0.5);
     this.scene.add(emGroup);
     this.shrineCrystals.push(emGroup);
 
-    // 4 Diamond island floating beacon crystals with glowing orbital rings
-    const diaMat = new THREE.MeshStandardMaterial({
+    const diaMat = new THREE.MeshLambertMaterial({
       color: 0x67e8f9,
       emissive: 0x0ea5e9,
-      emissiveIntensity: 2.0,
-      roughness: 0.12,
-      metalness: 0.4,
+      emissiveIntensity: 0.9,
       flatShading: true,
     });
+    const diaGemGeo = new THREE.OctahedronGeometry(0.62, 0);
+    const diaRingGeo = new THREE.TorusGeometry(0.95, 0.05, 5, 12);
+    const diaRingMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
     for (const d of DIAMOND_ISLANDS) {
       const dg = new THREE.Group();
-      const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.62, 0), diaMat);
+      const c = new THREE.Mesh(diaGemGeo, diaMat);
       c.scale.y = 1.4;
-      const ring = new THREE.Mesh(
-        new THREE.TorusGeometry(0.95, 0.05, 5, 12),
-        new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
-      );
+      const ring = new THREE.Mesh(diaRingGeo, diaRingMat);
       ring.rotation.x = Math.PI * 0.4;
       dg.add(c, ring);
       dg.position.set(d.x + 0.5, 5.7, d.z + 0.5);
@@ -550,19 +604,21 @@ export class BedWarsEngine {
       this.shrineCrystals.push(dg);
     }
 
-    // Add Shop & Upgrade NPC stalls on all 4 team bases (static scenic world landmarks)
     for (const tid of TEAM_ORDER) {
       const cfg = TEAM_CONFIGS[tid];
       const shopNpc = buildNpcModel('shop', tid, this.materials.contactShadowTex);
       shopNpc.position.set(cfg.shopNpcPos.x, cfg.shopNpcPos.y, cfg.shopNpcPos.z);
-      // Face toward island center
       shopNpc.lookAt(cfg.islandCenter.x, cfg.shopNpcPos.y, cfg.islandCenter.z);
       this.scene.add(shopNpc);
+      const shopLbl = shopNpc.getObjectByName('npcLabel');
+      if (shopLbl) this.npcLabels.push(shopLbl);
 
       const upgNpc = buildNpcModel('upgrade', tid, this.materials.contactShadowTex);
       upgNpc.position.set(cfg.upgradeNpcPos.x, cfg.upgradeNpcPos.y, cfg.upgradeNpcPos.z);
       upgNpc.lookAt(cfg.islandCenter.x, cfg.upgradeNpcPos.y, cfg.islandCenter.z);
       this.scene.add(upgNpc);
+      const upgLbl = upgNpc.getObjectByName('npcLabel');
+      if (upgLbl) this.npcLabels.push(upgLbl);
     }
   }
 
@@ -672,6 +728,7 @@ export class BedWarsEngine {
       bridgeCooldown: 0,
       buyCooldown: 3 + Math.random() * 4,
       hitFlash: 0,
+      hitFlashActive: false,
       swingAnim: 0,
       walkPhase: 0,
       targetIslandIdx: Math.floor(Math.random() * enemyTeams.length),
@@ -685,53 +742,61 @@ export class BedWarsEngine {
       this.scene.remove(b.rig.root);
     }
     this.bots = [];
-    for (const p of this.pickups) {
-      this.scene.remove(p.mesh);
-    }
     this.pickups = [];
+    for (const t of ['iron', 'gold', 'diamond', 'emerald'] as ResourceType[]) {
+      this.pickupCounts[t] = 0;
+      this.pickupMeshes[t].count = 0;
+      this.pickupMeshes[t].visible = false;
+    }
     for (const pr of this.projectiles) {
-      this.scene.remove(pr.mesh);
+      pr.mesh.visible = false;
+      this.projectilePool[pr.kind].push(pr.mesh);
     }
     this.projectiles = [];
+    if (this.activeParticleCount > 0) {
+      _mat4.makeTranslation(0, -999, 0);
+      for (let i = 0; i < this.particles.length; i++) {
+        if (this.particles[i].active) {
+          this.particles[i].active = false;
+          this.particleMesh.setMatrixAt(i, _mat4);
+        }
+      }
+      this.activeParticleCount = 0;
+      this.particleMesh.visible = false;
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   private rebuildBeds() {
-    for (const g of this.bedMeshes.values()) {
-      this.scene.remove(g);
-    }
-    this.bedMeshes.clear();
-
     for (const tid of TEAM_ORDER) {
-      const cfg = TEAM_CONFIGS[tid];
-      const bed = buildBedModel(tid);
-      bed.position.set(cfg.bedPos.x + 0.5, cfg.bedPos.y, cfg.bedPos.z + 0.5);
-      // Align bed orientation along (dx, dz) toward spawn
-      if (cfg.bedPos.dx === 0 && cfg.bedPos.dz === 1) bed.rotation.y = 0;
-      else if (cfg.bedPos.dx === 0 && cfg.bedPos.dz === -1) bed.rotation.y = Math.PI;
-      else if (cfg.bedPos.dx === 1 && cfg.bedPos.dz === 0) bed.rotation.y = Math.PI / 2;
-      else bed.rotation.y = -Math.PI / 2;
-      this.scene.add(bed);
-      this.bedMeshes.set(tid, bed);
+      let bed = this.bedMeshes.get(tid);
+      if (!bed) {
+        const cfg = TEAM_CONFIGS[tid];
+        bed = buildBedModel(tid);
+        bed.position.set(cfg.bedPos.x + 0.5, cfg.bedPos.y, cfg.bedPos.z + 0.5);
+        if (cfg.bedPos.dx === 0 && cfg.bedPos.dz === 1) bed.rotation.y = 0;
+        else if (cfg.bedPos.dx === 0 && cfg.bedPos.dz === -1) bed.rotation.y = Math.PI;
+        else if (cfg.bedPos.dx === 1 && cfg.bedPos.dz === 0) bed.rotation.y = Math.PI / 2;
+        else bed.rotation.y = -Math.PI / 2;
+        this.scene.add(bed);
+        this.bedMeshes.set(tid, bed);
+      }
+      bed.visible = true;
     }
   }
 
-  private rebuildVoxelMeshes() {
-    if (!this.world.dirty) return;
-    this.world.dirty = false;
+  private getPixelRatio(): number {
+    if (this.isSoftwareGl) return 1;
+    const maxCap = this.isMobileDevice ? MOBILE_PIXEL_RATIO : MAX_PIXEL_RATIO;
+    return Math.min(window.devicePixelRatio || 1, maxCap);
+  }
 
-    const visible = this.world.getVisibleBlocks();
-    const groups = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
-    for (const v of visible) {
-      let arr = groups.get(v.type);
-      if (!arr) {
-        arr = [];
-        groups.set(v.type, arr);
-      }
-      arr.push(v);
-    }
-
-    // Remove meshes for types that are now empty or resize if needed
-    for (const [type, mesh] of this.voxelMeshes.entries()) {
+  private syncVoxelMeshMap(
+    meshMap: Map<BlockType, THREE.InstancedMesh>,
+    groups: Map<BlockType, Array<{ x: number; y: number; z: number }>>,
+    headroom: number,
+  ) {
+    for (const [type, mesh] of meshMap.entries()) {
       const list = groups.get(type);
       if (!list || list.length === 0) {
         mesh.count = 0;
@@ -740,18 +805,18 @@ export class BedWarsEngine {
     }
 
     for (const [type, list] of groups.entries()) {
-      let mesh = this.voxelMeshes.get(type);
+      let mesh = meshMap.get(type);
       if (!mesh || mesh.instanceMatrix.count < list.length) {
         if (mesh) {
           this.scene.remove(mesh);
           mesh.dispose();
         }
-        const capacity = Math.max(list.length + 64, 128);
+        const capacity = Math.max(list.length + headroom, 128);
         mesh = new THREE.InstancedMesh(this.boxGeo, this.materials.blocks[type], capacity);
-        mesh.receiveShadow = true;
-        mesh.castShadow = type !== 'forge_plate' && type !== 'lantern';
+        mesh.receiveShadow = false;
+        mesh.castShadow = false;
         this.scene.add(mesh);
-        this.voxelMeshes.set(type, mesh);
+        meshMap.set(type, mesh);
       }
       mesh.visible = true;
       mesh.count = list.length;
@@ -763,6 +828,27 @@ export class BedWarsEngine {
       mesh.instanceMatrix.needsUpdate = true;
       mesh.computeBoundingSphere();
     }
+  }
+
+  private rebuildVoxelMeshes() {
+    if (!this.world.dirty) return;
+    this.world.dirty = false;
+
+    const visible = this.world.getVisibleBlocks();
+    const staticGroups = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
+    const placedGroups = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
+    for (const v of visible) {
+      const target = v.protected ? staticGroups : placedGroups;
+      let arr = target.get(v.type);
+      if (!arr) {
+        arr = [];
+        target.set(v.type, arr);
+      }
+      arr.push(v);
+    }
+
+    this.syncVoxelMeshMap(this.voxelMeshes, staticGroups, 64);
+    this.syncVoxelMeshMap(this.placedVoxelMeshes, placedGroups, 256);
   }
 
   private respawnPlayer() {
@@ -780,16 +866,25 @@ export class BedWarsEngine {
     this.pAlive = true;
     this.pOnGround = true;
     this.pDamageFlash = 0;
+    this.pCrouchToggled = false;
+    this.pEyeOffset = EYE_HEIGHT;
+    this.pCurHeight = PLAYER_HEIGHT;
+    this.mouseRightHeld = false;
+    this.bridgePlaceCd = 0;
   }
 
   private spawnPickup(type: ResourceType, x: number, y: number, z: number) {
-    // Limit loose pickups to keep arena clean & fast
-    const sameCount = this.pickups.filter((p) => p.type === type && Math.hypot(p.x - x, p.z - z) < 2.5).length;
+    if (this.pickupCounts[type] >= PICKUP_POOL_CAPACITY) return;
+    let sameCount = 0;
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p.type === type && Math.abs(p.x - x) < 2.5 && Math.abs(p.z - z) < 2.5 && Math.hypot(p.x - x, p.z - z) < 2.5) {
+        sameCount++;
+      }
+    }
     if (sameCount >= (type === 'iron' ? 8 : type === 'gold' ? 4 : 3)) return;
 
-    const mesh = buildPickupMesh(type);
-    mesh.position.set(x, y, z);
-    this.scene.add(mesh);
+    this.pickupCounts[type]++;
     this.pickups.push({
       id: this.nextEntityId++,
       type,
@@ -797,15 +892,17 @@ export class BedWarsEngine {
       y,
       z: z + (Math.random() - 0.5) * 0.4,
       age: 0,
-      mesh,
     });
   }
 
   private spawnParticles(x: number, y: number, z: number, colorHex: number, count = 10, speed = 4.2) {
-    const col = new THREE.Color(colorHex);
-    for (let i = 0; i < count; i++) {
-      const p = this.particles[this.particleCursor];
-      this.particleCursor = (this.particleCursor + 1) % this.particles.length;
+    const clampedCount = Math.min(count, 16);
+    _color.setHex(colorHex);
+    for (let i = 0; i < clampedCount; i++) {
+      const idx = this.particleCursor;
+      const p = this.particles[idx];
+      this.particleCursor = (idx + 1) % this.particles.length;
+      if (!p.active) this.activeParticleCount++;
       p.active = true;
       p.x = x;
       p.y = y;
@@ -816,9 +913,9 @@ export class BedWarsEngine {
       p.life = 0;
       p.maxLife = 0.35 + Math.random() * 0.35;
       p.scale = 0.7 + Math.random() * 0.7;
-      p.color.copy(col);
-      this.particleMesh.setColorAt(this.particleCursor === 0 ? this.particles.length - 1 : this.particleCursor - 1, col);
+      this.particleMesh.setColorAt(idx, _color);
     }
+    this.particleMesh.visible = true;
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
   }
 
@@ -849,7 +946,12 @@ export class BedWarsEngine {
     this.phase = 'playing';
     this.keys.clear();
     this.mouseLeft = false;
+    this.mouseRightHeld = false;
     this.mouseRightPending = false;
+    this.bridgePlaceCd = 0;
+    this.pCrouchToggled = false;
+    this.pEyeOffset = EYE_HEIGHT;
+    this.pCurHeight = PLAYER_HEIGHT;
     this.viewModel.root.visible = true;
     this.syncBodyState();
     this.renderer.domElement.focus();
@@ -880,6 +982,8 @@ export class BedWarsEngine {
       this.phase = 'paused';
       this.keys.clear();
       this.mouseLeft = false;
+      this.mouseRightHeld = false;
+      this.bridgePlaceCd = 0;
       this.exitPointerLock();
       this.syncBodyState();
       this.emitHud();
@@ -909,6 +1013,8 @@ export class BedWarsEngine {
     if (next) {
       this.keys.clear();
       this.mouseLeft = false;
+      this.mouseRightHeld = false;
+      this.bridgePlaceCd = 0;
       this.lastHoverX = null;
       this.lastHoverY = null;
       this.exitPointerLock();
@@ -967,7 +1073,34 @@ export class BedWarsEngine {
   triggerSecondaryAction() {
     if (this.phase === 'playing' && !this.shopOpen && this.pAlive) {
       this.mouseRightPending = true;
+      this.bridgePlaceCd = 0;
     }
+  }
+
+  setPlaceHeld(down: boolean) {
+    if (down && this.phase === 'playing' && !this.shopOpen && this.pAlive) {
+      if (!this.mouseRightHeld) {
+        this.mouseRightPending = true;
+        this.bridgePlaceCd = 0;
+      }
+      this.mouseRightHeld = true;
+    } else {
+      this.mouseRightHeld = false;
+    }
+  }
+
+  toggleCrouch() {
+    this.pCrouchToggled = !this.pCrouchToggled;
+    this.emitHud();
+  }
+
+  private isPlayerCrouching(): boolean {
+    return (
+      this.pCrouchToggled ||
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.keys.has('KeyC')
+    );
   }
 
   exitPointerLock() {
@@ -1002,13 +1135,9 @@ export class BedWarsEngine {
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      const pr = this.getPixelRatio();
+      this.renderer.setPixelRatio(pr);
       this.renderer.setSize(w, h);
-      if (this.composer) {
-        this.composer.setSize(w, h);
-      }
-      if (this.bloomPass) {
-        this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
-      }
     };
     window.addEventListener('resize', onResize);
 
@@ -1084,7 +1213,11 @@ export class BedWarsEngine {
       }
 
       if (e.code === 'KeyV') {
-        this.mouseRightPending = true;
+        if (!this.mouseRightHeld) {
+          this.mouseRightPending = true;
+          this.bridgePlaceCd = 0;
+        }
+        this.mouseRightHeld = true;
       }
       if (e.code === 'KeyX') {
         this.mouseLeft = true;
@@ -1103,6 +1236,9 @@ export class BedWarsEngine {
         this.scoreboardOpen = false;
         this.emitHud();
       }
+      if (e.code === 'KeyV') {
+        this.mouseRightHeld = false;
+      }
       if (e.code === 'KeyX') {
         this.mouseLeft = false;
       }
@@ -1116,6 +1252,8 @@ export class BedWarsEngine {
     const onBlur = () => {
       this.keys.clear();
       this.mouseLeft = false;
+      this.mouseRightHeld = false;
+      this.bridgePlaceCd = 0;
       this.dragLookActive = false;
       this.lookPointerId = null;
       this.lastHoverX = null;
@@ -1149,6 +1287,8 @@ export class BedWarsEngine {
         this.handlePrimaryAttack();
       } else if (e.button === 2) {
         this.mouseRightPending = true;
+        this.mouseRightHeld = true;
+        this.bridgePlaceCd = 0;
       }
     };
 
@@ -1165,6 +1305,9 @@ export class BedWarsEngine {
       }
       if (e.pointerType === 'mouse' && e.button === 0) {
         this.mouseLeft = false;
+      }
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        this.mouseRightHeld = false;
       }
     };
 
@@ -1380,15 +1523,15 @@ export class BedWarsEngine {
     sfx.playSwing();
   }
 
-  private handleSecondaryUse() {
+  private handleSecondaryUse(isRepeat = false) {
     this.mouseRightPending = false;
     const eyeX = this.px;
-    const eyeY = this.py + EYE_HEIGHT;
+    const eyeY = this.py + this.pEyeOffset;
     const eyeZ = this.pz;
     const dir = this.getPlayerLookDir(_vec3);
 
-    // Quick-open shop if looking directly at NPC within 4m
-    if (this.pNearNpc && this.pActiveSlot !== 4 && this.pActiveSlot !== 5 && this.pActiveSlot !== 6) {
+    // Quick-open shop if looking directly at NPC within 4m (only on fresh tap, never while holding to bridge)
+    if (!isRepeat && this.pNearNpc && this.pActiveSlot !== 4 && this.pActiveSlot !== 5 && this.pActiveSlot !== 6) {
       const cfg = TEAM_CONFIGS[PLAYER_TEAM];
       const npcPos = this.pNearNpc === 'shop' ? cfg.shopNpcPos : cfg.upgradeNpcPos;
       const dx = npcPos.x - eyeX;
@@ -1396,90 +1539,94 @@ export class BedWarsEngine {
       const dist = Math.hypot(dx, dz);
       const dot = (dx * dir.x + dz * dir.z) / Math.max(0.01, dist);
       if (dist < 4.0 && dot > 0.78) {
+        this.mouseRightHeld = false;
         this.toggleShop(true);
         return;
       }
     }
 
-    // Slot 4: Fireball
-    if (this.pActiveSlot === 4 && this.pInv.fireballs > 0) {
-      this.pInv.fireballs--;
-      this.spawnProjectile('fireball', PLAYER_TEAM, 'player', eyeX + dir.x * 0.8, eyeY + dir.y * 0.8, eyeZ + dir.z * 0.8, dir.x * 19, dir.y * 19, dir.z * 19);
-      sfx.playFireball();
-      this.pSwingAnim = 0.8;
-      this.emitHud();
-      return;
-    }
-
-    // Slot 5: Golden Apple / Potion
-    if (this.pActiveSlot === 5) {
-      if (this.pInv.goldenApples > 0) {
-        this.pInv.goldenApples--;
-        this.pHp = Math.min(this.pMaxHp, this.pHp + 8);
-        this.pAbsorption = Math.min(8, this.pAbsorption + 4);
-        sfx.playHeal();
-        this.spawnParticles(this.px, this.py + 1.0, this.pz, 0xfacc15, 10, 2.8);
+    if (!isRepeat) {
+      // Slot 4: Fireball
+      if (this.pActiveSlot === 4 && this.pInv.fireballs > 0) {
+        this.pInv.fireballs--;
+        this.spawnProjectile('fireball', PLAYER_TEAM, 'player', eyeX + dir.x * 0.8, eyeY + dir.y * 0.8, eyeZ + dir.z * 0.8, dir.x * 19, dir.y * 19, dir.z * 19);
+        sfx.playFireball();
+        this.pSwingAnim = 0.8;
         this.emitHud();
         return;
       }
-      if (this.pInv.healthPotions > 0) {
-        this.pInv.healthPotions--;
-        this.pHp = this.pMaxHp;
-        sfx.playHeal();
-        this.spawnParticles(this.px, this.py + 1.0, this.pz, 0xf43f5e, 12, 3.0);
+
+      // Slot 5: Golden Apple / Potion
+      if (this.pActiveSlot === 5) {
+        if (this.pInv.goldenApples > 0) {
+          this.pInv.goldenApples--;
+          this.pHp = Math.min(this.pMaxHp, this.pHp + 8);
+          this.pAbsorption = Math.min(8, this.pAbsorption + 4);
+          sfx.playHeal();
+          this.spawnParticles(this.px, this.py + 1.0, this.pz, 0xfacc15, 10, 2.8);
+          this.emitHud();
+          return;
+        }
+        if (this.pInv.healthPotions > 0) {
+          this.pInv.healthPotions--;
+          this.pHp = this.pMaxHp;
+          sfx.playHeal();
+          this.spawnParticles(this.px, this.py + 1.0, this.pz, 0xf43f5e, 12, 3.0);
+          this.emitHud();
+          return;
+        }
+      }
+
+      // Slot 6: Ender Pearl
+      if (this.pActiveSlot === 6 && this.pInv.enderPearls > 0) {
+        this.pInv.enderPearls--;
+        this.spawnProjectile('pearl', PLAYER_TEAM, 'player', eyeX + dir.x * 0.8, eyeY + dir.y * 0.8, eyeZ + dir.z * 0.8, dir.x * 24, dir.y * 24 + 3.2, dir.z * 24);
+        sfx.playPearl();
+        this.pSwingAnim = 0.8;
+        this.emitHud();
+        return;
+      }
+
+      // Slot 8: Bow
+      if (this.pActiveSlot === 8 && this.pInv.hasBow && this.pInv.arrows > 0) {
+        this.pInv.arrows--;
+        this.spawnProjectile('arrow', PLAYER_TEAM, 'player', eyeX + dir.x * 0.7, eyeY + dir.y * 0.7, eyeZ + dir.z * 0.7, dir.x * 30, dir.y * 30 + 2.5, dir.z * 30);
+        sfx.playSwing();
+        this.pSwingAnim = 0.7;
         this.emitHud();
         return;
       }
     }
 
-    // Slot 6: Ender Pearl
-    if (this.pActiveSlot === 6 && this.pInv.enderPearls > 0) {
-      this.pInv.enderPearls--;
-      this.spawnProjectile('pearl', PLAYER_TEAM, 'player', eyeX + dir.x * 0.8, eyeY + dir.y * 0.8, eyeZ + dir.z * 0.8, dir.x * 24, dir.y * 24 + 3.2, dir.z * 24);
-      sfx.playPearl();
-      this.pSwingAnim = 0.8;
-      this.emitHud();
-      return;
-    }
+    // Bridge-aware block placement (crouch/void/gap cell targeting or raycast within 4.5 blocks)
+    const placeable = getPlaceableBlockType(this.pInv, PLAYER_TEAM);
+    if (!placeable) return;
 
-    // Slot 8: Bow
-    if (this.pActiveSlot === 8 && this.pInv.hasBow && this.pInv.arrows > 0) {
-      this.pInv.arrows--;
-      this.spawnProjectile('arrow', PLAYER_TEAM, 'player', eyeX + dir.x * 0.7, eyeY + dir.y * 0.7, eyeZ + dir.z * 0.7, dir.x * 30, dir.y * 30 + 2.5, dir.z * 30);
-      sfx.playSwing();
-      this.pSwingAnim = 0.7;
-      this.emitHud();
-      return;
-    }
+    const target = resolveBlockPlacement({
+      px: this.px,
+      py: this.py,
+      pz: this.pz,
+      eyeHeight: this.pEyeOffset,
+      yaw: this.pYaw,
+      pitch: this.pPitch,
+      moveX: this.pMoveWishX,
+      moveZ: this.pMoveWishZ,
+      crouching: this.isPlayerCrouching(),
+      playerHalfW: PLAYER_HALF_W,
+      playerHeight: this.pCurHeight,
+      world: this.world,
+      maxReach: MAX_PLACE_REACH,
+    });
+    if (!target) return;
 
-    // Otherwise try placing a block (works from Slot 3 or convenient auto-block placement!)
-    const hit = this.world.raycast(eyeX, eyeY, eyeZ, dir.x, dir.y, dir.z, 5.5);
-    if (hit) {
-      const placeable = getPlaceableBlockType(this.pInv, PLAYER_TEAM);
-      if (!placeable) return;
-      const tx = hit.x + hit.nx;
-      const ty = hit.y + hit.ny;
-      const tz = hit.z + hit.nz;
-      if (!this.world.canPlaceAt(tx, ty, tz)) return;
-
-      // Prevent placing inside player's own bounding box
-      const overlapPlayer =
-        this.px + PLAYER_HALF_W > tx &&
-        this.px - PLAYER_HALF_W < tx + 1 &&
-        this.py + PLAYER_HEIGHT > ty &&
-        this.py < ty + 1 &&
-        this.pz + PLAYER_HALF_W > tz &&
-        this.pz - PLAYER_HALF_W < tz + 1;
-      if (overlapPlayer) return;
-
-      this.world.set(tx, ty, tz, placeable.block, false, PLAYER_TEAM);
-      this.pInv[placeable.key]--;
-      this.pSwingAnim = 0.7;
-      sfx.playPlaceBlock();
-      this.spawnParticles(tx + 0.5, ty + 0.5, tz + 0.5, TEAM_CONFIGS[PLAYER_TEAM].hexInt, 5, 2.2);
-      this.rebuildVoxelMeshes();
-      this.emitHud();
-    }
+    this.world.set(target.x, target.y, target.z, placeable.block, false, PLAYER_TEAM);
+    this.pInv[placeable.key]--;
+    this.pSwingAnim = 0.7;
+    this.bridgePlaceCd = BRIDGE_PLACE_INTERVAL;
+    sfx.playPlaceBlock();
+    this.spawnParticles(target.x + 0.5, target.y + 0.5, target.z + 0.5, TEAM_CONFIGS[PLAYER_TEAM].hexInt, 5, 2.2);
+    this.rebuildVoxelMeshes();
+    this.emitHud();
   }
 
   private spawnProjectile(
@@ -1493,21 +1640,15 @@ export class BedWarsEngine {
     vy: number,
     vz: number,
   ) {
-    let geo: THREE.BufferGeometry;
-    let mat: THREE.Material;
-    if (kind === 'fireball') {
-      geo = new THREE.DodecahedronGeometry(0.28, 0);
-      mat = new THREE.MeshStandardMaterial({ color: 0xf97316, emissive: 0xea580c, emissiveIntensity: 1.0, roughness: 0.25 });
-    } else if (kind === 'pearl') {
-      geo = new THREE.OctahedronGeometry(0.2, 1);
-      mat = new THREE.MeshStandardMaterial({ color: 0x0f766e, emissive: 0x14b8a6, emissiveIntensity: 0.85, roughness: 0.15 });
-    } else {
-      geo = new THREE.BoxGeometry(0.1, 0.1, 0.65);
-      mat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    let mesh = this.projectilePool[kind].pop();
+    if (!mesh) {
+      mesh = new THREE.Mesh(this.projectileGeos[kind], this.projectileMats[kind]);
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      this.scene.add(mesh);
     }
-    const mesh = new THREE.Mesh(geo, mat);
+    mesh.visible = true;
     mesh.position.set(x, y, z);
-    this.scene.add(mesh);
     this.projectiles.push({ kind, ownerTeam, ownerId, x, y, z, vx, vy, vz, life: 4.5, mesh });
   }
 
@@ -1694,36 +1835,79 @@ export class BedWarsEngine {
   }
 
   private updatePickups(dt: number, nowSec: number) {
+    let ironCount = 0;
+    let goldCount = 0;
+    let diamondCount = 0;
+    let emeraldCount = 0;
+    _scale.set(1, 1, 1);
+
     for (let i = this.pickups.length - 1; i >= 0; i--) {
       const p = this.pickups[i];
       p.age += dt;
-      p.mesh.position.set(p.x, p.y + Math.sin(nowSec * 3.2 + p.id) * 0.14, p.z);
-      p.mesh.rotation.y = nowSec * 1.9 + p.id;
 
-      // Player auto-pickup
-      if (this.pAlive && Math.hypot(this.px - p.x, this.pz - p.z) < 1.8 && Math.abs(this.py + 0.8 - p.y) < 2.2) {
+      // Player auto-pickup (early AABB guard before Math.hypot)
+      if (
+        this.pAlive &&
+        Math.abs(this.px - p.x) < 1.8 &&
+        Math.abs(this.pz - p.z) < 1.8 &&
+        Math.abs(this.py + 0.8 - p.y) < 2.2 &&
+        Math.hypot(this.px - p.x, this.pz - p.z) < 1.8
+      ) {
         this.pInv[p.type]++;
         sfx.playPickup(p.type);
-        this.scene.remove(p.mesh);
+        this.pickupCounts[p.type] = Math.max(0, this.pickupCounts[p.type] - 1);
         this.pickups.splice(i, 1);
         continue;
       }
 
       // Bot auto-pickup
       let collected = false;
-      for (const bot of this.bots) {
+      for (let bIdx = 0; bIdx < this.bots.length; bIdx++) {
+        const bot = this.bots[bIdx];
         if (!bot.alive) continue;
-        if (Math.hypot(bot.x - p.x, bot.z - p.z) < 1.8 && Math.abs(bot.y + 0.8 - p.y) < 2.2) {
+        if (
+          Math.abs(bot.x - p.x) < 1.8 &&
+          Math.abs(bot.z - p.z) < 1.8 &&
+          Math.abs(bot.y + 0.8 - p.y) < 2.2 &&
+          Math.hypot(bot.x - p.x, bot.z - p.z) < 1.8
+        ) {
           bot.inv[p.type]++;
           collected = true;
           break;
         }
       }
       if (collected || p.age > 90) {
-        this.scene.remove(p.mesh);
+        this.pickupCounts[p.type] = Math.max(0, this.pickupCounts[p.type] - 1);
         this.pickups.splice(i, 1);
+        continue;
+      }
+
+      // Compose InstancedMesh transform with zero allocations
+      _vec3.set(p.x, p.y + Math.sin(nowSec * 3.2 + p.id) * 0.14, p.z);
+      _euler.set(0, nowSec * 1.9 + p.id, 0, 'XYZ');
+      _quat.setFromEuler(_euler);
+      _mat4.compose(_vec3, _quat, _scale);
+
+      if (p.type === 'iron' && ironCount < PICKUP_POOL_CAPACITY) {
+        this.pickupMeshes.iron.setMatrixAt(ironCount++, _mat4);
+      } else if (p.type === 'gold' && goldCount < PICKUP_POOL_CAPACITY) {
+        this.pickupMeshes.gold.setMatrixAt(goldCount++, _mat4);
+      } else if (p.type === 'diamond' && diamondCount < PICKUP_POOL_CAPACITY) {
+        this.pickupMeshes.diamond.setMatrixAt(diamondCount++, _mat4);
+      } else if (p.type === 'emerald' && emeraldCount < PICKUP_POOL_CAPACITY) {
+        this.pickupMeshes.emerald.setMatrixAt(emeraldCount++, _mat4);
       }
     }
+
+    const syncBatch = (mesh: THREE.InstancedMesh, count: number) => {
+      mesh.count = count;
+      mesh.visible = count > 0;
+      if (count > 0) mesh.instanceMatrix.needsUpdate = true;
+    };
+    syncBatch(this.pickupMeshes.iron, ironCount);
+    syncBatch(this.pickupMeshes.gold, goldCount);
+    syncBatch(this.pickupMeshes.diamond, diamondCount);
+    syncBatch(this.pickupMeshes.emerald, emeraldCount);
   }
 
   private moveWithCollision(
@@ -1736,7 +1920,7 @@ export class BedWarsEngine {
     halfW: number,
     height: number,
     preventEdgeDrop: boolean,
-  ): { x: number; y: number; z: number; onGround: boolean; hitY: boolean } {
+  ): { x: number; y: number; z: number; onGround: boolean; hitY: boolean; clampedX: boolean; clampedZ: boolean } {
     let nx = x;
     let ny = y;
     let nz = z;
@@ -1744,18 +1928,28 @@ export class BedWarsEngine {
     let hitY = false;
 
     // X axis
-    const tryX = x + dx;
-    if (!this.world.isBoxColliding(tryX - halfW, y + 0.02, z - halfW, tryX + halfW, y + height, z + halfW)) {
-      if (!preventEdgeDrop || this.world.groundTopAt(tryX, z, y + 0.5) !== null) {
-        nx = tryX;
+    let clampedX = false;
+    if (Math.abs(dx) > 1e-6) {
+      const tryX = x + dx;
+      if (!this.world.isBoxColliding(tryX - halfW, y + 0.02, z - halfW, tryX + halfW, y + height, z + halfW)) {
+        if (!preventEdgeDrop || this.world.hasImmediateSupport(tryX, y, z, 0.55)) {
+          nx = tryX;
+        } else {
+          clampedX = true;
+        }
       }
     }
 
-    // Z axis
-    const tryZ = z + dz;
-    if (!this.world.isBoxColliding(nx - halfW, y + 0.02, tryZ - halfW, nx + halfW, y + height, tryZ + halfW)) {
-      if (!preventEdgeDrop || this.world.groundTopAt(nx, tryZ, y + 0.5) !== null) {
-        nz = tryZ;
+    // Z axis (uses updated nx so diagonal movement cannot slip past a corner)
+    let clampedZ = false;
+    if (Math.abs(dz) > 1e-6) {
+      const tryZ = z + dz;
+      if (!this.world.isBoxColliding(nx - halfW, y + 0.02, tryZ - halfW, nx + halfW, y + height, tryZ + halfW)) {
+        if (!preventEdgeDrop || this.world.hasImmediateSupport(nx, y, tryZ, 0.55)) {
+          nz = tryZ;
+        } else {
+          clampedZ = true;
+        }
       }
     }
 
@@ -1767,13 +1961,12 @@ export class BedWarsEngine {
       hitY = true;
       if (dy < 0) {
         onGround = true;
-        // Snap cleanly to top surface
         const top = this.world.groundTopAt(nx, nz, y + 0.4);
         if (top !== null && Math.abs(top - y) < 0.9) ny = top;
       }
     }
 
-    return { x: nx, y: ny, z: nz, onGround, hitY };
+    return { x: nx, y: ny, z: nz, onGround, hitY, clampedX, clampedZ };
   }
 
   private updatePlayer(dt: number) {
@@ -1814,11 +2007,27 @@ export class BedWarsEngine {
       }
     }
 
-    // Movement input
+    // Movement input (Shift or KeyC or mobile Crouch toggle activates crouch/sneak)
     const fwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
     const strafe = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const sneaking = this.keys.has('KeyC');
-    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && fwd > 0 && !sneaking;
+    const sneaking = this.isPlayerCrouching();
+    const sprinting = (this.keys.has('ControlLeft') || this.keys.has('ControlRight')) && fwd > 0 && !sneaking;
+
+    // Smoothly lower/raise player eye & hitbox height by 0.5 units when crouching
+    const targetEye = sneaking ? CROUCH_EYE_HEIGHT : EYE_HEIGHT;
+    this.pEyeOffset = THREE.MathUtils.damp(this.pEyeOffset, targetEye, 14, dt);
+    let canStand = true;
+    if (!sneaking && this.pCurHeight < PLAYER_HEIGHT) {
+      canStand = !this.world.isBoxColliding(
+        this.px - PLAYER_HALF_W,
+        this.py + CROUCH_HEIGHT,
+        this.pz - PLAYER_HALF_W,
+        this.px + PLAYER_HALF_W,
+        this.py + PLAYER_HEIGHT,
+        this.pz + PLAYER_HALF_W,
+      );
+    }
+    this.pCurHeight = sneaking || !canStand ? CROUCH_HEIGHT : PLAYER_HEIGHT;
 
     const speed = sneaking ? SNEAK_SPEED : sprinting ? SPRINT_SPEED : WALK_SPEED;
     let wishX = 0;
@@ -1831,6 +2040,16 @@ export class BedWarsEngine {
       const l = Math.hypot(wishX, wishZ);
       wishX = (wishX / l) * speed;
       wishZ = (wishZ / l) * speed;
+    }
+    this.pMoveWishX = wishX;
+    this.pMoveWishZ = wishZ;
+
+    // Place queued/held bridge blocks BEFORE movement so new blocks register in collision on this exact frame
+    this.bridgePlaceCd = Math.max(0, this.bridgePlaceCd - dt);
+    if (this.mouseRightPending) {
+      this.handleSecondaryUse(false);
+    } else if (this.mouseRightHeld && this.bridgePlaceCd <= 0) {
+      this.handleSecondaryUse(true);
     }
 
     const accel = this.pOnGround ? 18 : 6;
@@ -1858,7 +2077,7 @@ export class BedWarsEngine {
       this.pvy * dt,
       this.pvz * dt,
       PLAYER_HALF_W,
-      PLAYER_HEIGHT,
+      this.pCurHeight,
       sneaking && this.pOnGround,
     );
 
@@ -1867,6 +2086,8 @@ export class BedWarsEngine {
     this.py = res.y;
     this.pz = res.z;
     this.pOnGround = res.onGround;
+    if (res.clampedX) this.pvx = 0;
+    if (res.clampedZ) this.pvz = 0;
     if (res.hitY) this.pvy = 0;
 
     if (this.pOnGround && moved > 0.01) {
@@ -1889,11 +2110,6 @@ export class BedWarsEngine {
     const dUpg = Math.hypot(this.px - myCfg.upgradeNpcPos.x, this.pz - myCfg.upgradeNpcPos.z);
     this.pNearNpc = dShop < 3.4 ? 'shop' : dUpg < 3.4 ? 'upgrade' : null;
 
-    // Handle right-click queued action
-    if (this.mouseRightPending) {
-      this.handleSecondaryUse();
-    }
-
     // Update target voxel & block mining (hold left mouse)
     this.updatePlayerRaycastAndMining(dt);
   }
@@ -1901,7 +2117,7 @@ export class BedWarsEngine {
   private updatePlayerRaycastAndMining(dt: number) {
     const dir = this.getPlayerLookDir(_vec3);
     const eyeX = this.px;
-    const eyeY = this.py + EYE_HEIGHT;
+    const eyeY = this.py + this.pEyeOffset;
     const eyeZ = this.pz;
 
     // Check enemy crosshair readout via exact ray-AABB intersection
@@ -2082,47 +2298,61 @@ export class BedWarsEngine {
         this.botAutoBuy(bot);
       }
 
-      // Find nearest enemy (player or rival bot)
-      let nearestEnemy: { x: number; y: number; z: number; dist: number; isPlayer: boolean; ref?: BotEntity } | null = null;
+      // Find nearest enemy (player or rival bot) without temporary array allocations
+      let nearestX = 0;
+      let nearestZ = 0;
+      let nearestDist = 999;
+      let nearestIsPlayer = false;
+      let nearestBotRef: BotEntity | null = null;
       if (bot.team !== PLAYER_TEAM && this.pAlive) {
-        const d = Math.hypot(this.px - bot.x, this.pz - bot.z);
-        if (d < 14) {
-          nearestEnemy = { x: this.px, y: this.py, z: this.pz, dist: d, isPlayer: true };
+        const pdx = Math.abs(this.px - bot.x);
+        const pdz = Math.abs(this.pz - bot.z);
+        if (pdx < 14 && pdz < 14) {
+          const d = Math.hypot(pdx, pdz);
+          if (d < 14) {
+            nearestX = this.px;
+            nearestZ = this.pz;
+            nearestDist = d;
+            nearestIsPlayer = true;
+          }
         }
       }
-      for (const other of this.bots) {
+      for (let oIdx = 0; oIdx < this.bots.length; oIdx++) {
+        const other = this.bots[oIdx];
         if (!other.alive || other.team === bot.team) continue;
-        const d = Math.hypot(other.x - bot.x, other.z - bot.z);
-        if (d < 13 && (!nearestEnemy || d < nearestEnemy.dist)) {
-          nearestEnemy = { x: other.x, y: other.y, z: other.z, dist: d, isPlayer: false, ref: other };
+        const odx = Math.abs(other.x - bot.x);
+        const odz = Math.abs(other.z - bot.z);
+        if (odx >= 13 || odz >= 13) continue;
+        const d = Math.hypot(odx, odz);
+        if (d < 13 && d < nearestDist) {
+          nearestX = other.x;
+          nearestZ = other.z;
+          nearestDist = d;
+          nearestIsPlayer = false;
+          nearestBotRef = other;
         }
       }
+      const hasNearestEnemy = nearestDist < 999;
 
-      // Decide navigation goal by bot role (3 genuinely distinct AI policies!)
+      // Decide navigation goal by bot role
       let goalX = home.islandCenter.x;
       let goalZ = home.islandCenter.z;
       let wantsBridge = false;
 
       if (bot.role === 'defender') {
-        // Patrol near own bed and intercept invaders
         const bedD = Math.hypot(bot.x - home.bedPos.x, bot.z - home.bedPos.z);
-        if (nearestEnemy && Math.hypot(nearestEnemy.x - home.bedPos.x, nearestEnemy.z - home.bedPos.z) < 11) {
-          goalX = nearestEnemy.x;
-          goalZ = nearestEnemy.z;
+        if (hasNearestEnemy && Math.hypot(nearestX - home.bedPos.x, nearestZ - home.bedPos.z) < 11) {
+          goalX = nearestX;
+          goalZ = nearestZ;
         } else if (bedD > 3.8) {
           goalX = home.bedPos.x + home.bridgeDir.x * 0.5;
           goalZ = home.bedPos.z + home.bridgeDir.z * 0.5;
         } else {
-          // Place starter wool defense around own bed when holding wool!
           if (bot.inv.wool >= 4 && bot.bridgeCooldown <= 0) {
             bot.bridgeCooldown = 4.2;
-            const offsets = [
-              [0, 1],
-              [0, -1],
-              [1, 0],
-              [-1, 0],
-            ];
-            for (const [ox, oz] of offsets) {
+            for (let o = 0; o < BED_DEFEND_OFFSETS.length; o++) {
+              const ox = BED_DEFEND_OFFSETS[o][0];
+              const oz = BED_DEFEND_OFFSETS[o][1];
               const bx = Math.floor(home.bedPos.x + ox);
               const bz = Math.floor(home.bedPos.z + oz);
               if (this.world.canPlaceAt(bx, 1, bz)) {
@@ -2133,15 +2363,13 @@ export class BedWarsEngine {
               }
             }
           }
-          // Hang around forge to collect iron
           goalX = home.forgePos.x + Math.sin(this.matchTimeSec * 0.7) * 1.4;
           goalZ = home.forgePos.z + Math.cos(this.matchTimeSec * 0.7) * 1.4;
         }
       } else if (bot.role === 'collector') {
-        // Head to nearest Diamond island or Center Emerald island, then fight
-        if (nearestEnemy && nearestEnemy.dist < 8.5) {
-          goalX = nearestEnemy.x;
-          goalZ = nearestEnemy.z;
+        if (hasNearestEnemy && nearestDist < 8.5) {
+          goalX = nearestX;
+          goalZ = nearestZ;
         } else if (this.matchTimeSec < 35) {
           const dia = DIAMOND_ISLANDS[bot.team === 'yellow' ? 0 : 1];
           goalX = dia.x + 0.5;
@@ -2153,25 +2381,41 @@ export class BedWarsEngine {
           wantsBridge = true;
         }
       } else {
-        // Rusher: bridge to Center, then to rival team bed & smash it!
-        const rivalTeams = TEAM_ORDER.filter((t) => t !== bot.team && this.teams[t].bedAlive);
-        if (rivalTeams.length > 0 && Math.hypot(bot.x, bot.z) < 12) {
-          const targetTeam = rivalTeams[bot.targetIslandIdx % rivalTeams.length];
-          const tCfg = TEAM_CONFIGS[targetTeam];
+        // Rusher: zero-allocation rival team pick
+        let rivalCount = 0;
+        let chosenRival: TeamId | null = null;
+        for (let tIdx = 0; tIdx < TEAM_ORDER.length; tIdx++) {
+          const tid = TEAM_ORDER[tIdx];
+          if (tid !== bot.team && this.teams[tid].bedAlive) rivalCount++;
+        }
+        if (rivalCount > 0 && Math.hypot(bot.x, bot.z) < 12) {
+          let pick = bot.targetIslandIdx % rivalCount;
+          for (let tIdx = 0; tIdx < TEAM_ORDER.length; tIdx++) {
+            const tid = TEAM_ORDER[tIdx];
+            if (tid !== bot.team && this.teams[tid].bedAlive) {
+              if (pick === 0) {
+                chosenRival = tid;
+                break;
+              }
+              pick--;
+            }
+          }
+        }
+        if (chosenRival) {
+          const tCfg = TEAM_CONFIGS[chosenRival];
           goalX = tCfg.bedPos.x + 0.5;
           goalZ = tCfg.bedPos.z + 0.5;
           wantsBridge = true;
 
-          // Smash enemy bed when adjacent!
           const bedDist = Math.hypot(bot.x - goalX, bot.z - goalZ);
           if (bedDist < 3.0 && bot.attackCooldown <= 0) {
             bot.attackCooldown = 1.0;
             bot.swingAnim = 1;
-            this.breakBed(targetTeam, bot.name, bot.team, false);
+            this.breakBed(chosenRival, bot.name, bot.team, false);
           }
-        } else if (nearestEnemy && nearestEnemy.dist < 7) {
-          goalX = nearestEnemy.x;
-          goalZ = nearestEnemy.z;
+        } else if (hasNearestEnemy && nearestDist < 7) {
+          goalX = nearestX;
+          goalZ = nearestZ;
         } else if (bot.inv.wool >= 6 || Math.hypot(bot.x, bot.z) > 15) {
           goalX = 0;
           goalZ = 0;
@@ -2233,12 +2477,12 @@ export class BedWarsEngine {
       }
 
       // Melee attack if enemy in range
-      if (nearestEnemy && nearestEnemy.dist < 2.6 && bot.attackCooldown <= 0) {
+      if (hasNearestEnemy && nearestDist < 2.6 && bot.attackCooldown <= 0) {
         bot.attackCooldown = 0.72;
         bot.swingAnim = 1.0;
-        const knockDirX = (nearestEnemy.x - bot.x) / Math.max(0.01, nearestEnemy.dist);
-        const knockDirZ = (nearestEnemy.z - bot.z) / Math.max(0.01, nearestEnemy.dist);
-        if (nearestEnemy.isPlayer) {
+        const knockDirX = (nearestX - bot.x) / Math.max(0.01, nearestDist);
+        const knockDirZ = (nearestZ - bot.z) / Math.max(0.01, nearestDist);
+        if (nearestIsPlayer) {
           const dmg = computeMeleeDamage(
             bot.inv.sword,
             this.teams[bot.team].upgrades,
@@ -2246,17 +2490,17 @@ export class BedWarsEngine {
             this.teams[PLAYER_TEAM].upgrades,
           );
           this.damagePlayer(dmg, bot.name, knockDirX * 5.2, 3.6, knockDirZ * 5.2);
-        } else if (nearestEnemy.ref) {
+        } else if (nearestBotRef) {
           const dmg = computeMeleeDamage(
             bot.inv.sword,
             this.teams[bot.team].upgrades,
-            nearestEnemy.ref.inv.armor,
-            this.teams[nearestEnemy.ref.team].upgrades,
+            nearestBotRef.inv.armor,
+            this.teams[nearestBotRef.team].upgrades,
           );
-          nearestEnemy.ref.vx += knockDirX * 5;
-          nearestEnemy.ref.vz += knockDirZ * 5;
-          nearestEnemy.ref.vy = Math.max(nearestEnemy.ref.vy, 3.5);
-          this.damageBot(nearestEnemy.ref, dmg, bot.name, bot.team);
+          nearestBotRef.vx += knockDirX * 5;
+          nearestBotRef.vz += knockDirZ * 5;
+          nearestBotRef.vy = Math.max(nearestBotRef.vy, 3.5);
+          this.damageBot(nearestBotRef, dmg, bot.name, bot.team);
         }
       }
 
@@ -2284,21 +2528,40 @@ export class BedWarsEngine {
       bot.rig.leftArm.rotation.x = -swing * 0.7;
       bot.rig.rightArm.rotation.x = bot.swingAnim > 0 ? -Math.sin(bot.swingAnim * Math.PI) * 1.45 : swing * 0.7;
 
-      // Hit flash
+      // Hit flash (only mutate materials on active/transition frames)
       if (bot.hitFlash > 0) {
         bot.hitFlash -= dt;
-        bot.rig.hitFlashMats.forEach((m) => m.emissive.setHex(0xffffff).multiplyScalar(0.55));
-      } else {
-        bot.rig.hitFlashMats.forEach((m) => m.emissive.setHex(0x000000));
+        if (!bot.hitFlashActive) {
+          bot.hitFlashActive = true;
+          for (let mIdx = 0; mIdx < bot.rig.hitFlashMats.length; mIdx++) {
+            bot.rig.hitFlashMats[mIdx].emissive.setHex(0xffffff).multiplyScalar(0.55);
+          }
+        }
+      } else if (bot.hitFlashActive) {
+        bot.hitFlashActive = false;
+        for (let mIdx = 0; mIdx < bot.rig.hitFlashMats.length; mIdx++) {
+          bot.rig.hitFlashMats[mIdx].emissive.setHex(0x000000);
+        }
       }
 
-      // Health bar billboard
-      const ratio = Math.max(0.01, bot.hp / bot.maxHp);
-      bot.rig.hpBarFill.scale.x = ratio;
-      bot.rig.hpBarFill.position.x = -(1 - ratio) * 0.45;
-      bot.rig.hpBarGroup.lookAt(this.camera.position);
+      // Distance-cull nameplate, HP bar & contact shadow disc beyond 28m to cut draw calls
+      const distSqToCam = (bot.x - this.px) * (bot.x - this.px) + (bot.z - this.pz) * (bot.z - this.pz);
+      const showOverhead = distSqToCam < 784;
+      bot.rig.hpBarGroup.visible = showOverhead;
+      bot.rig.nameSprite.visible = showOverhead;
+      bot.rig.shadowDisc.visible = showOverhead;
+      if (showOverhead) {
+        const ratio = Math.max(0.01, bot.hp / bot.maxHp);
+        bot.rig.hpBarFill.scale.x = ratio;
+        bot.rig.hpBarFill.position.x = -(1 - ratio) * 0.45;
+        bot.rig.hpBarGroup.lookAt(this.camera.position);
+      }
 
-      applyArmorColorToBot(bot.rig, bot.inv.armor, bot.inv.sword);
+      if (bot.lastArmor !== bot.inv.armor || bot.lastSword !== bot.inv.sword) {
+        bot.lastArmor = bot.inv.armor;
+        bot.lastSword = bot.inv.sword;
+        applyArmorColorToBot(bot.rig, bot.inv.armor, bot.inv.sword);
+      }
     }
   }
 
@@ -2364,9 +2627,8 @@ export class BedWarsEngine {
           this.damageBot(hitBot, 5.5, pr.ownerId === 'player' ? 'You' : 'Archer', pr.ownerTeam);
           sfx.playHitEnemy(false);
         }
-        this.scene.remove(pr.mesh);
-        pr.mesh.geometry.dispose();
-        (pr.mesh.material as THREE.Material).dispose();
+        pr.mesh.visible = false;
+        this.projectilePool[pr.kind].push(pr.mesh);
         this.projectiles.splice(i, 1);
       }
     }
@@ -2414,6 +2676,7 @@ export class BedWarsEngine {
   }
 
   private updateParticles(dt: number) {
+    if (this.activeParticleCount === 0) return;
     let anyChange = false;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
@@ -2422,6 +2685,7 @@ export class BedWarsEngine {
       p.life += dt;
       if (p.life >= p.maxLife) {
         p.active = false;
+        this.activeParticleCount = Math.max(0, this.activeParticleCount - 1);
         _mat4.makeTranslation(0, -999, 0);
         this.particleMesh.setMatrixAt(i, _mat4);
         continue;
@@ -2430,7 +2694,7 @@ export class BedWarsEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      const s = p.scale * (1 - p.life / p.maxLife);
+      const s = PARTICLE_BASE_SIZE * p.scale * (1 - p.life / p.maxLife);
       _vec3.set(p.x, p.y, p.z);
       _scale.set(s, s, s);
       _mat4.compose(_vec3, _quat, _scale);
@@ -2439,6 +2703,7 @@ export class BedWarsEngine {
     if (anyChange) {
       this.particleMesh.instanceMatrix.needsUpdate = true;
     }
+    this.particleMesh.visible = this.activeParticleCount > 0;
   }
 
   private updateViewModel(dt: number) {
@@ -2452,19 +2717,24 @@ export class BedWarsEngine {
     vm.stickGroup.visible = this.pActiveSlot === 7 && this.pInv.hasKbStick;
     vm.bowGroup.visible = this.pActiveSlot === 8 && this.pInv.hasBow;
 
-    // Color sword blade by tier
-    const sMat = vm.swordBlade.material as THREE.MeshStandardMaterial;
-    if (this.pInv.sword === 'wood') sMat.color.setHex(0xb47b44);
-    else if (this.pInv.sword === 'stone') sMat.color.setHex(0x94a3b8);
-    else if (this.pInv.sword === 'iron') sMat.color.setHex(0xf1f5f9);
-    else sMat.color.setHex(0x22d3ee);
+    // Color sword blade & pickaxe head only when tier changes
+    if (this.lastVmSword !== this.pInv.sword) {
+      this.lastVmSword = this.pInv.sword;
+      const sMat = vm.swordBlade.material as THREE.MeshLambertMaterial;
+      if (this.pInv.sword === 'wood') sMat.color.setHex(0xb47b44);
+      else if (this.pInv.sword === 'stone') sMat.color.setHex(0x94a3b8);
+      else if (this.pInv.sword === 'iron') sMat.color.setHex(0xf1f5f9);
+      else sMat.color.setHex(0x22d3ee);
+    }
 
-    // Color pickaxe head by tier
-    const pMat = vm.pickHead.material as THREE.MeshStandardMaterial;
-    if (this.pInv.pickaxe === 'wood') pMat.color.setHex(0xb47b44);
-    else if (this.pInv.pickaxe === 'stone') pMat.color.setHex(0x94a3b8);
-    else if (this.pInv.pickaxe === 'iron') pMat.color.setHex(0xf1f5f9);
-    else pMat.color.setHex(0x22d3ee);
+    if (this.lastVmPick !== this.pInv.pickaxe) {
+      this.lastVmPick = this.pInv.pickaxe;
+      const pMat = vm.pickHead.material as THREE.MeshLambertMaterial;
+      if (this.pInv.pickaxe === 'wood') pMat.color.setHex(0xb47b44);
+      else if (this.pInv.pickaxe === 'stone') pMat.color.setHex(0x94a3b8);
+      else if (this.pInv.pickaxe === 'iron') pMat.color.setHex(0xf1f5f9);
+      else pMat.color.setHex(0x22d3ee);
+    }
 
     // Walk bob & attack swing
     const bobX = Math.sin(this.pWalkDist * 2.2) * 0.025;
@@ -2476,7 +2746,8 @@ export class BedWarsEngine {
   }
 
   private scheduleNextTick() {
-    if (this.disposed) return;
+    if (this.disposed || this.tickScheduled) return;
+    this.tickScheduled = true;
     if (this.isSoftwareGl) {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
@@ -2501,6 +2772,7 @@ export class BedWarsEngine {
   }
 
   private tick = () => {
+    this.tickScheduled = false;
     if (this.disposed) return;
     const now = performance.now();
     const rawDt = (now - this.lastTime) / 1000;
@@ -2508,17 +2780,30 @@ export class BedWarsEngine {
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     const nowSec = now / 1000;
 
-    // Gentle cloud drift & spinning shrine crystals always run (living world!)
-    for (let i = 0; i < this.cloudGroups.length; i++) {
-      const c = this.cloudGroups[i];
-      c.position.x += dt * (0.45 + (i % 3) * 0.15);
-      if (c.position.x > 85) c.position.x = -85;
+    // Gentle instanced cloud drift & spinning shrine crystals
+    for (let i = 0; i < this.cloudData.length; i++) {
+      const c = this.cloudData[i];
+      c.x += dt * c.speed;
+      if (c.x > 85) c.x = -85;
     }
+    this.updateCloudMatrices();
+
     for (let i = 0; i < this.shrineCrystals.length; i++) {
       const cr = this.shrineCrystals[i];
       cr.rotation.y = nowSec * 1.4 + i;
       const baseY = i === 0 ? 11.4 : 5.7;
       cr.position.y = baseY + Math.sin(nowSec * 2.1 + i) * 0.28;
+    }
+
+    // Distance-cull NPC floating label sprites beyond 28m
+    for (let i = 0; i < this.npcLabels.length; i++) {
+      const lbl = this.npcLabels[i];
+      const p = lbl.parent;
+      if (p) {
+        const dx = p.position.x - this.camera.position.x;
+        const dz = p.position.z - this.camera.position.z;
+        lbl.visible = dx * dx + dz * dz < 784;
+      }
     }
 
     if (this.phase === 'title') {
@@ -2556,15 +2841,15 @@ export class BedWarsEngine {
       const shake = this.pTrauma * this.pTrauma * 0.08;
       const sx = (Math.random() * 2 - 1) * shake;
       const sy = (Math.random() * 2 - 1) * shake;
-      const eyeOffset = this.keys.has('KeyC') ? 1.32 : EYE_HEIGHT;
-      this.camera.position.set(this.px + sx, this.py + eyeOffset + sy, this.pz);
+      this.camera.position.set(this.px + sx, this.py + this.pEyeOffset + sy, this.pz);
       this.camera.rotation.order = 'YXZ';
       this.camera.rotation.y = this.pYaw + sx * 0.4;
       this.camera.rotation.x = this.pPitch + sy * 0.4;
       this.camera.rotation.z = 0;
 
       // Dynamic subtle sprint FOV kick
-      const targetFov = this.keys.has('ShiftLeft') && this.keys.has('KeyW') ? 77 : 72;
+      const isSprintingNow = (this.keys.has('ControlLeft') || this.keys.has('ControlRight')) && this.keys.has('KeyW') && !this.isPlayerCrouching();
+      const targetFov = isSprintingNow ? 77 : 72;
       if (Math.abs(this.camera.fov - targetFov) > 0.1) {
         this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 10, dt);
         this.camera.updateProjectionMatrix();
@@ -2582,16 +2867,7 @@ export class BedWarsEngine {
       this.camera.lookAt(0, 3, 0);
     }
 
-    if (this.composer && !this.bloomFailed) {
-      try {
-        this.composer.render();
-      } catch {
-        this.bloomFailed = true;
-        this.renderer.render(this.scene, this.camera);
-      }
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.renderer.render(this.scene, this.camera);
     this.scheduleNextTick();
   };
 
@@ -2638,8 +2914,8 @@ export class BedWarsEngine {
       shopOpen: this.shopOpen,
       scoreboardOpen: this.scoreboardOpen,
       muted: sfx.muted,
-      sneaking: this.keys.has('KeyC'),
-      sprinting: this.keys.has('ShiftLeft') && this.keys.has('KeyW'),
+      sneaking: this.isPlayerCrouching(),
+      sprinting: (this.keys.has('ControlLeft') || this.keys.has('ControlRight')) && this.keys.has('KeyW') && !this.isPlayerCrouching(),
       pointerLocked: this.pointerLocked,
       target: this.pTarget,
       banner: this.activeBanner,
@@ -2656,17 +2932,36 @@ export class BedWarsEngine {
     return SHOP_ITEMS;
   }
 
+  getRenderStats() {
+    return {
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      pixelRatio: this.renderer.getPixelRatio(),
+    };
+  }
+
   dispose() {
     this.disposed = true;
+    this.tickScheduled = false;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
     this.exitPointerLock();
-    this.bloomPass?.dispose?.();
-    this.composer?.dispose?.();
+    for (const m of this.voxelMeshes.values()) m.dispose();
+    for (const m of this.placedVoxelMeshes.values()) m.dispose();
+    for (const m of Object.values(this.pickupMeshes)) m.dispose();
+    this.cloudMesh.dispose();
+    this.cloudMat.dispose();
+    this.particleMesh.dispose();
+    this.particleMat.dispose();
+    for (const g of Object.values(this.projectileGeos)) g.dispose();
+    for (const m of Object.values(this.projectileMats)) m.dispose();
     this.materials.dispose();
     this.boxGeo.dispose();
+    delete (this.renderer.domElement as unknown as { __bedwarsEngine?: BedWarsEngine }).__bedwarsEngine;
     this.renderer.dispose();
   }
 }

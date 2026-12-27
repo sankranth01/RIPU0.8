@@ -20,8 +20,12 @@ export interface VoxelHit {
   entry: VoxelEntry;
 }
 
-export function voxelKey(x: number, y: number, z: number): string {
-  return `${x},${y},${z}`;
+export function voxelKey(x: number, y: number, z: number): number {
+  return ((x + 512) << 18) | ((z + 512) << 8) | ((y + 128) & 0xff);
+}
+
+function columnKey(x: number, z: number): number {
+  return ((x + 512) << 10) | ((z + 512) & 0x3ff);
 }
 
 /**
@@ -89,14 +93,27 @@ export function isSolidForCollision(type: BlockType): boolean {
 }
 
 export class VoxelWorld {
-  blocks: Map<string, VoxelEntry> = new Map();
+  blocks: Map<number, VoxelEntry> = new Map();
+  private columnTopY: Map<number, number> = new Map();
   dirty = true;
   version = 0;
 
   clear() {
     this.blocks.clear();
+    this.columnTopY.clear();
     this.dirty = true;
     this.version++;
+  }
+
+  private refreshColumnTop(ix: number, iz: number) {
+    const ck = columnKey(ix, iz);
+    for (let y = 28; y >= -14; y--) {
+      if (this.blocks.has(voxelKey(ix, y, iz))) {
+        this.columnTopY.set(ck, y);
+        return;
+      }
+    }
+    this.columnTopY.delete(ck);
   }
 
   set(x: number, y: number, z: number, type: BlockType, isProtected = false, ownerTeam?: TeamId) {
@@ -111,6 +128,11 @@ export class VoxelWorld {
       protected: isProtected,
       ownerTeam,
     });
+    const ck = columnKey(ix, iz);
+    const prevTop = this.columnTopY.get(ck);
+    if (prevTop === undefined || iy > prevTop) {
+      this.columnTopY.set(ck, iy);
+    }
     this.dirty = true;
     this.version++;
   }
@@ -124,10 +146,17 @@ export class VoxelWorld {
   }
 
   remove(x: number, y: number, z: number): VoxelEntry | undefined {
-    const key = voxelKey(Math.floor(x), Math.floor(y), Math.floor(z));
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const iz = Math.floor(z);
+    const key = voxelKey(ix, iy, iz);
     const entry = this.blocks.get(key);
     if (!entry) return undefined;
     this.blocks.delete(key);
+    const ck = columnKey(ix, iz);
+    if (this.columnTopY.get(ck) === iy) {
+      this.refreshColumnTop(ix, iz);
+    }
     this.dirty = true;
     this.version++;
     return entry;
@@ -172,10 +201,17 @@ export class VoxelWorld {
     const startZ = Math.floor(minZ);
     const endZ = Math.floor(maxZ);
 
+    if (endY < -14 || startY > 30 || endX < -70 || startX > 70 || endZ < -70 || startZ > 70) {
+      return false;
+    }
+
     for (let x = startX; x <= endX; x++) {
-      for (let y = startY; y <= endY; y++) {
-        for (let z = startZ; z <= endZ; z++) {
-          const b = this.get(x, y, z);
+      for (let z = startZ; z <= endZ; z++) {
+        const colTop = this.columnTopY.get(columnKey(x, z));
+        if (colTop === undefined || startY > colTop) continue;
+        const maxCheckY = endY < colTop ? endY : colTop;
+        for (let y = startY; y <= maxCheckY; y++) {
+          const b = this.blocks.get(voxelKey(x, y, z));
           if (b && isSolidForCollision(b.type)) {
             const top = isBedBlock(b.type) ? y + 0.56 : y + 1;
             if (minY < top && maxY > y && minX < x + 1 && maxX > x && minZ < z + 1 && maxZ > z) {
@@ -280,13 +316,40 @@ export class VoxelWorld {
   groundTopAt(x: number, z: number, startY = 8): number | null {
     const ix = Math.floor(x);
     const iz = Math.floor(z);
-    for (let y = Math.floor(startY); y >= -6; y--) {
-      const b = this.get(ix, y, iz);
+    const colTop = this.columnTopY.get(columnKey(ix, iz));
+    if (colTop === undefined) return null;
+    const fromY = Math.min(Math.floor(startY), colTop);
+    for (let y = fromY; y >= -6; y--) {
+      const b = this.blocks.get(voxelKey(ix, y, iz));
       if (b) {
         return isBedBlock(b.type) ? y + 0.56 : y + 1;
       }
     }
     return null;
+  }
+
+  /**
+   * Returns true if there is a solid block directly beneath (x, z) within maxDrop of footY.
+   * Used for crouch edge protection so players cannot walk off ledges even over lower platforms.
+   */
+  hasImmediateSupport(x: number, footY: number, z: number, maxDrop = 0.55): boolean {
+    const ix = Math.floor(x);
+    const iz = Math.floor(z);
+    const colTop = this.columnTopY.get(columnKey(ix, iz));
+    if (colTop === undefined) return false;
+    const minY = Math.floor(footY - maxDrop - 1);
+    if (colTop < minY) return false;
+    const maxY = Math.min(Math.floor(footY + 0.05), colTop);
+    for (let y = maxY; y >= minY; y--) {
+      const b = this.blocks.get(voxelKey(ix, y, iz));
+      if (b && isSolidForCollision(b.type)) {
+        const top = isBedBlock(b.type) ? y + 0.56 : y + 1;
+        if (top <= footY + 0.08 && footY - top <= maxDrop) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   /**
@@ -298,6 +361,7 @@ export class VoxelWorld {
     for (const [k, v] of this.blocks.entries()) {
       if (v.type === target) {
         this.blocks.delete(k);
+        this.refreshColumnTop(v.x, v.z);
         removed++;
       }
     }

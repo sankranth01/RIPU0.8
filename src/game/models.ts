@@ -1,8 +1,61 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ArmorTier, ResourceType, SwordTier, TEAM_CONFIGS, TeamId } from './types';
 
+interface ColoredPart {
+  geo: THREE.BufferGeometry;
+  color: number;
+  px?: number;
+  py?: number;
+  pz?: number;
+  rx?: number;
+  ry?: number;
+  rz?: number;
+  sx?: number;
+  sy?: number;
+  sz?: number;
+}
+
+const _m = new THREE.Matrix4();
+const _p = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+const _s = new THREE.Vector3();
+const _c = new THREE.Color();
+
+function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
+  const baked: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    const g = part.geo.index ? part.geo.toNonIndexed() : part.geo.clone();
+    if (g.hasAttribute('uv')) g.deleteAttribute('uv');
+
+    _p.set(part.px ?? 0, part.py ?? 0, part.pz ?? 0);
+    _e.set(part.rx ?? 0, part.ry ?? 0, part.rz ?? 0, 'XYZ');
+    _q.setFromEuler(_e);
+    _s.set(part.sx ?? 1, part.sy ?? 1, part.sz ?? 1);
+    _m.compose(_p, _q, _s);
+    g.applyMatrix4(_m);
+
+    const pos = g.getAttribute('position');
+    const colors = new Float32Array(pos.count * 3);
+    _c.setHex(part.color);
+    for (let v = 0; v < pos.count; v++) {
+      colors[v * 3] = _c.r;
+      colors[v * 3 + 1] = _c.g;
+      colors[v * 3 + 2] = _c.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    baked.push(g);
+  }
+  const merged = mergeGeometries(baked, false);
+  for (let i = 0; i < baked.length; i++) baked[i].dispose();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 export function buildSkyDome(): THREE.Mesh {
-  const geo = new THREE.SphereGeometry(280, 24, 16);
+  const geo = new THREE.SphereGeometry(180, 16, 12);
   const mat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
@@ -50,88 +103,52 @@ export function buildSkyDome(): THREE.Mesh {
   return new THREE.Mesh(geo, mat);
 }
 
+const sharedBedMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+
 /**
- * Composite low-poly mech Respawn Bed / Pod grounded at y = 0.
+ * Composite low-poly mech Respawn Bed / Pod merged into 1 draw call grounded at y = 0.
  */
-export function buildBedModel(team: TeamId): THREE.Group {
+export function buildBedModel(team: TeamId): THREE.Mesh {
   const cfg = TEAM_CONFIGS[team];
-  const group = new THREE.Group();
-
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.65, flatShading: true });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.72, flatShading: true });
-  const blanketMat = new THREE.MeshStandardMaterial({
-    color: cfg.hexInt,
-    roughness: 0.38,
-    metalness: 0.25,
-    flatShading: true,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: cfg.hexInt,
-    emissive: cfg.hexInt,
-    emissiveIntensity: 1.45,
-    roughness: 0.22,
-    flatShading: true,
-  });
-  const pillowMat = new THREE.MeshStandardMaterial({
-    color: 0xd8e2ee,
-    roughness: 0.62,
-    flatShading: true,
-  });
-
-  // Armored chassis plinth
-  const base = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.22, 1.96), hullMat);
-  base.position.set(0, 0.22, 0.5);
-  base.castShadow = true;
-  base.receiveShadow = true;
-  group.add(base);
-
-  // 4 corner mech stabilizer struts + glowing edge pips
+  const baseGeo = new THREE.BoxGeometry(0.98, 0.22, 1.96);
   const legGeo = new THREE.CylinderGeometry(0.08, 0.12, 0.2, 6);
   const pipGeo = new THREE.BoxGeometry(0.12, 0.14, 0.12);
+  const headGeo = new THREE.BoxGeometry(1.0, 0.34, 0.14);
+  const accentGeo = new THREE.BoxGeometry(0.68, 0.08, 0.17);
+  const sheetGeo = new THREE.BoxGeometry(0.88, 0.22, 1.72);
+  const blanketGeo = new THREE.BoxGeometry(0.94, 0.28, 1.32);
+  const seamGeo = new THREE.BoxGeometry(0.08, 0.04, 1.24);
+  const pillowGeo = new THREE.BoxGeometry(0.76, 0.18, 0.36);
+
+  const parts: ColoredPart[] = [
+    { geo: baseGeo, color: 0x334155, px: 0, py: 0.22, pz: 0.5 },
+    { geo: headGeo, color: 0x334155, px: 0, py: 0.36, pz: 1.42 },
+    { geo: accentGeo, color: cfg.hexInt, px: 0, py: 0.47, pz: 1.42 },
+    { geo: sheetGeo, color: 0xd8e2ee, px: 0, py: 0.41, pz: 0.46 },
+    { geo: blanketGeo, color: cfg.hexInt, px: 0, py: 0.46, pz: 0.16 },
+    { geo: seamGeo, color: 0xffffff, px: 0, py: 0.61, pz: 0.16 },
+    { geo: pillowGeo, color: 0xe2e8f0, px: 0, py: 0.58, pz: 1.12 },
+  ];
+
   for (const lx of [-0.42, 0.42]) {
     for (const lz of [-0.4, 1.4]) {
-      const leg = new THREE.Mesh(legGeo, trimMat);
-      leg.position.set(lx, 0.1, lz);
-      group.add(leg);
-      const pip = new THREE.Mesh(pipGeo, glowMat);
-      pip.position.set(lx, 0.38, lz);
-      group.add(pip);
+      parts.push({ geo: legGeo, color: 0x64748b, px: lx, py: 0.1, pz: lz });
+      parts.push({ geo: pipGeo, color: cfg.hexInt, px: lx, py: 0.38, pz: lz });
     }
   }
 
-  // Slanted headboard shield
-  const head = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.34, 0.14), hullMat);
-  head.position.set(0, 0.36, 1.42);
-  head.castShadow = true;
-  group.add(head);
+  const mergedGeo = mergeColoredParts(parts);
+  baseGeo.dispose();
+  legGeo.dispose();
+  pipGeo.dispose();
+  headGeo.dispose();
+  accentGeo.dispose();
+  sheetGeo.dispose();
+  blanketGeo.dispose();
+  seamGeo.dispose();
+  pillowGeo.dispose();
 
-  // Glowing reactor bar across headboard
-  const accent = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.08, 0.17), glowMat);
-  accent.position.set(0, 0.47, 1.42);
-  group.add(accent);
-
-  // Mattress deck
-  const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.22, 1.72), pillowMat);
-  sheet.position.set(0, 0.41, 0.46);
-  sheet.receiveShadow = true;
-  group.add(sheet);
-
-  // Armored team canopy blanket with emissive energy seam
-  const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.28, 1.32), blanketMat);
-  blanket.position.set(0, 0.46, 0.16);
-  blanket.castShadow = true;
-  group.add(blanket);
-
-  const seam = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 1.24), glowMat);
-  seam.position.set(0, 0.61, 0.16);
-  group.add(seam);
-
-  // Beveled low-poly pillow pad
-  const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.18, 0.36), pillowMat);
-  pillow.position.set(0, 0.58, 1.12);
-  group.add(pillow);
-
-  return group;
+  return new THREE.Mesh(mergedGeo, sharedBedMat);
 }
 
 function makeSpriteLabel(text: string, subText: string, accentHex: string): THREE.Sprite {
@@ -163,96 +180,71 @@ function makeSpriteLabel(text: string, subText: string, accentHex: string): THRE
   return sprite;
 }
 
+const sharedNpcMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+let sharedNpcShadowGeo: THREE.PlaneGeometry | null = null;
+
 /**
- * Low-poly Mech Quartermaster / Forge Automaton NPC grounded at y = 0.
+ * Low-poly Mech Quartermaster / Forge Automaton NPC merged into 1 static body mesh + shadow + label.
  */
 export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId, shadowTex: THREE.Texture): THREE.Group {
   const cfg = TEAM_CONFIGS[team];
   const group = new THREE.Group();
 
-  // Contact shadow
+  if (!sharedNpcShadowGeo) sharedNpcShadowGeo = new THREE.PlaneGeometry(1.85, 1.85);
   const sh = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.85, 1.85),
+    sharedNpcShadowGeo,
     new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.52 }),
   );
   sh.rotation.x = -Math.PI / 2;
   sh.position.y = 0.02;
   group.add(sh);
 
-  const chassisMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.68, flatShading: true });
   const accentColor = kind === 'shop' ? 0xf59e0b : 0x06b6d4;
-  const armorMat = new THREE.MeshStandardMaterial({ color: accentColor, roughness: 0.34, metalness: 0.58, flatShading: true });
-  const trimMat = new THREE.MeshStandardMaterial({ color: cfg.hexInt, roughness: 0.4, metalness: 0.48, flatShading: true });
-  const visorMat = new THREE.MeshStandardMaterial({
-    color: kind === 'shop' ? 0xfef08a : 0x67e8f9,
-    emissive: accentColor,
-    emissiveIntensity: 2.1,
-    roughness: 0.15,
-    flatShading: true,
-  });
-  const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.28, metalness: 0.85, flatShading: true });
+  const visorColor = kind === 'shop' ? 0xfef08a : 0x67e8f9;
 
-  // Mech legs (chunky faceted cylinders)
   const legGeo = new THREE.BoxGeometry(0.24, 0.62, 0.3);
-  for (const lx of [-0.17, 0.17]) {
-    const leg = new THREE.Mesh(legGeo, chassisMat);
-    leg.position.set(lx, 0.31, 0);
-    leg.castShadow = true;
-    group.add(leg);
-  }
+  const torsoGeo = new THREE.BoxGeometry(0.66, 0.72, 0.42);
+  const coreGeo = new THREE.OctahedronGeometry(0.14, 0);
+  const pldGeo = new THREE.BoxGeometry(0.24, 0.3, 0.44);
+  const headGeo = new THREE.BoxGeometry(0.5, 0.44, 0.48);
+  const crestGeo = new THREE.BoxGeometry(0.14, 0.18, 0.56);
+  const visorGeo = new THREE.BoxGeometry(0.42, 0.12, 0.06);
 
-  // Armored chest chassis + shoulder pauldrons
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.72, 0.42), armorMat);
-  torso.position.y = 0.96;
-  torso.castShadow = true;
-  group.add(torso);
+  const parts: ColoredPart[] = [
+    { geo: legGeo, color: 0x334155, px: -0.17, py: 0.31, pz: 0 },
+    { geo: legGeo, color: 0x334155, px: 0.17, py: 0.31, pz: 0 },
+    { geo: torsoGeo, color: accentColor, px: 0, py: 0.96, pz: 0 },
+    { geo: coreGeo, color: visorColor, px: 0, py: 1.0, pz: 0.23 },
+    { geo: pldGeo, color: cfg.hexInt, px: -0.46, py: 1.24, pz: 0, rz: 0.18 },
+    { geo: pldGeo, color: cfg.hexInt, px: 0.46, py: 1.24, pz: 0, rz: -0.18 },
+    { geo: headGeo, color: 0x334155, px: 0, py: 1.54, pz: 0 },
+    { geo: crestGeo, color: cfg.hexInt, px: 0, py: 1.78, pz: 0 },
+    { geo: visorGeo, color: visorColor, px: 0, py: 1.55, pz: 0.24 },
+  ];
 
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.14, 0), visorMat);
-  core.position.set(0, 1.0, 0.23);
-  group.add(core);
+  const disposableGeos: THREE.BufferGeometry[] = [legGeo, torsoGeo, coreGeo, pldGeo, headGeo, crestGeo, visorGeo];
 
-  for (const sx of [-0.46, 0.46]) {
-    const pld = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.3, 0.44), trimMat);
-    pld.position.set(sx, 1.24, 0);
-    pld.rotation.z = sx < 0 ? 0.18 : -0.18;
-    pld.castShadow = true;
-    group.add(pld);
-  }
-
-  // Angular mech helmet with glowing visor slit
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.44, 0.48), chassisMat);
-  head.position.y = 1.54;
-  head.castShadow = true;
-  group.add(head);
-
-  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.56), trimMat);
-  crest.position.set(0, 1.78, 0);
-  group.add(crest);
-
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.06), visorMat);
-  visor.position.set(0, 1.55, 0.24);
-  group.add(visor);
-
-  // Futuristic counter or glowing forge anvil
   if (kind === 'shop') {
-    const desk = new THREE.Mesh(new THREE.BoxGeometry(1.28, 0.68, 0.48), chassisMat);
-    desk.position.set(0, 0.34, 0.66);
-    desk.castShadow = true;
-    group.add(desk);
-    const deskStrip = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.07, 0.5), visorMat);
-    deskStrip.position.set(0, 0.68, 0.66);
-    group.add(deskStrip);
+    const deskGeo = new THREE.BoxGeometry(1.28, 0.68, 0.48);
+    const stripGeo = new THREE.BoxGeometry(1.18, 0.07, 0.5);
+    parts.push({ geo: deskGeo, color: 0x334155, px: 0, py: 0.34, pz: 0.66 });
+    parts.push({ geo: stripGeo, color: visorColor, px: 0, py: 0.68, pz: 0.66 });
+    disposableGeos.push(deskGeo, stripGeo);
   } else {
-    const anvilBase = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.26, 0.44), metalMat);
-    anvilBase.position.set(0, 0.13, 0.66);
-    const anvilNeck = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.2, 0.32), chassisMat);
-    anvilNeck.position.set(0, 0.34, 0.66);
-    const anvilTop = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.24, 0.5), metalMat);
-    anvilTop.position.set(0, 0.54, 0.66);
-    const plasmaBar = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.06, 0.16), visorMat);
-    plasmaBar.position.set(0, 0.67, 0.66);
-    group.add(anvilBase, anvilNeck, anvilTop, plasmaBar);
+    const aBase = new THREE.BoxGeometry(0.76, 0.26, 0.44);
+    const aNeck = new THREE.BoxGeometry(0.42, 0.2, 0.32);
+    const aTop = new THREE.BoxGeometry(1.0, 0.24, 0.5);
+    const pBar = new THREE.BoxGeometry(0.82, 0.06, 0.16);
+    parts.push({ geo: aBase, color: 0x64748b, px: 0, py: 0.13, pz: 0.66 });
+    parts.push({ geo: aNeck, color: 0x334155, px: 0, py: 0.34, pz: 0.66 });
+    parts.push({ geo: aTop, color: 0x64748b, px: 0, py: 0.54, pz: 0.66 });
+    parts.push({ geo: pBar, color: visorColor, px: 0, py: 0.67, pz: 0.66 });
+    disposableGeos.push(aBase, aNeck, aTop, pBar);
   }
+
+  const bodyMesh = new THREE.Mesh(mergeColoredParts(parts), sharedNpcMat);
+  for (let i = 0; i < disposableGeos.length; i++) disposableGeos[i].dispose();
+  group.add(bodyMesh);
 
   const label = makeSpriteLabel(
     kind === 'shop' ? 'ITEM SHOP' : 'UPGRADES',
@@ -260,6 +252,7 @@ export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId, shadowTex:
     kind === 'shop' ? '#fcd34d' : '#67e8f9',
   );
   label.position.set(0, 2.48, 0);
+  label.name = 'npcLabel';
   group.add(label);
 
   return group;
@@ -272,24 +265,116 @@ export interface BotRig {
   rightArm: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
-  armorChest: THREE.Mesh;
-  armorHelm: THREE.Mesh;
+  armorOverlay: THREE.Mesh;
   heldSword: THREE.Mesh;
   hpBarGroup: THREE.Group;
   hpBarFill: THREE.Mesh;
-  hitFlashMats: THREE.MeshStandardMaterial[];
+  nameSprite: THREE.Sprite;
+  hitFlashMats: THREE.MeshLambertMaterial[];
   shadowDisc: THREE.Mesh;
 }
 
+interface TeamBotGeos {
+  bodyGeo: THREE.BufferGeometry;
+  legGeo: THREE.BufferGeometry;
+  leftArmGeo: THREE.BufferGeometry;
+  rightArmGeo: THREE.BufferGeometry;
+}
+
+const teamBotGeoCache: Partial<Record<TeamId, TeamBotGeos>> = {};
+let sharedArmorGeo: THREE.BufferGeometry | null = null;
+let sharedBotSwordGeo: THREE.BoxGeometry | null = null;
+let sharedBotShadowGeo: THREE.PlaneGeometry | null = null;
+let sharedHpBgGeo: THREE.PlaneGeometry | null = null;
+let sharedHpFillGeo: THREE.PlaneGeometry | null = null;
+let sharedHpBgMat: THREE.MeshBasicMaterial | null = null;
+
+function getTeamBotGeos(team: TeamId): TeamBotGeos {
+  const existing = teamBotGeoCache[team];
+  if (existing) return existing;
+
+  const cfg = TEAM_CONFIGS[team];
+  const teamCol = cfg.hexInt;
+  const glowCol = cfg.hexInt;
+
+  const legBox = new THREE.BoxGeometry(0.24, 0.56, 0.26);
+  const bootBox = new THREE.BoxGeometry(0.28, 0.16, 0.34);
+  const legGeo = mergeColoredParts([
+    { geo: legBox, color: 0x334155, px: 0, py: -0.28, pz: 0 },
+    { geo: bootBox, color: teamCol, px: 0, py: -0.6, pz: -0.02 },
+  ]);
+  legBox.dispose();
+  bootBox.dispose();
+
+  const armBox = new THREE.BoxGeometry(0.2, 0.58, 0.22);
+  const pldBox = new THREE.BoxGeometry(0.28, 0.24, 0.34);
+  const leftArmGeo = mergeColoredParts([
+    { geo: pldBox, color: teamCol, px: -0.04, py: 0.06, pz: 0, rz: 0.22 },
+    { geo: armBox, color: 0x334155, px: 0, py: -0.28, pz: 0 },
+  ]);
+  const rightArmGeo = mergeColoredParts([
+    { geo: pldBox, color: teamCol, px: 0.04, py: 0.06, pz: 0, rz: -0.22 },
+    { geo: armBox, color: 0x334155, px: 0, py: -0.28, pz: 0 },
+  ]);
+  armBox.dispose();
+  pldBox.dispose();
+
+  const torsoBox = new THREE.BoxGeometry(0.6, 0.68, 0.36);
+  const coreOct = new THREE.OctahedronGeometry(0.12, 0);
+  const packBox = new THREE.BoxGeometry(0.46, 0.44, 0.2);
+  const ventCyl = new THREE.CylinderGeometry(0.06, 0.08, 0.12, 6);
+  const headBox = new THREE.BoxGeometry(0.44, 0.4, 0.44);
+  const crestBox = new THREE.BoxGeometry(0.1, 0.18, 0.48);
+  const visorBox = new THREE.BoxGeometry(0.38, 0.11, 0.05);
+
+  const bodyGeo = mergeColoredParts([
+    { geo: torsoBox, color: teamCol, px: 0, py: 1.02, pz: 0 },
+    { geo: coreOct, color: glowCol, px: 0, py: 1.08, pz: -0.2 },
+    { geo: packBox, color: 0x1e293b, px: 0, py: 1.05, pz: 0.25 },
+    { geo: ventCyl, color: glowCol, px: -0.14, py: 0.82, pz: 0.26 },
+    { geo: ventCyl, color: glowCol, px: 0.14, py: 0.82, pz: 0.26 },
+    { geo: headBox, color: 0x334155, px: 0, py: 1.56, pz: 0 },
+    { geo: crestBox, color: teamCol, px: 0, py: 1.82, pz: 0 },
+    { geo: visorBox, color: 0xf8fafc, px: 0, py: 1.57, pz: -0.22 },
+  ]);
+  torsoBox.dispose();
+  coreOct.dispose();
+  packBox.dispose();
+  ventCyl.dispose();
+  headBox.dispose();
+  crestBox.dispose();
+  visorBox.dispose();
+
+  const geos = { bodyGeo, legGeo, leftArmGeo, rightArmGeo };
+  teamBotGeoCache[team] = geos;
+  return geos;
+}
+
+function getSharedArmorGeo(): THREE.BufferGeometry {
+  if (!sharedArmorGeo) {
+    const chest = new THREE.BoxGeometry(0.66, 0.52, 0.42);
+    const helm = new THREE.BoxGeometry(0.5, 0.22, 0.5);
+    sharedArmorGeo = mergeColoredParts([
+      { geo: chest, color: 0xffffff, px: 0, py: 1.06, pz: 0 },
+      { geo: helm, color: 0xffffff, px: 0, py: 1.72, pz: 0 },
+    ]);
+    chest.dispose();
+    helm.dispose();
+  }
+  return sharedArmorGeo;
+}
+
 /**
- * Low-poly armored Mech Trooper bot rig with pauldrons, glowing visor, chest core, and thruster pack.
+ * Low-poly armored Mech Trooper bot rig with merged per-limb geometries, shared buffers, and MeshLambertMaterial.
  */
 export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Texture): BotRig {
   const cfg = TEAM_CONFIGS[team];
+  const geos = getTeamBotGeos(team);
   const root = new THREE.Group();
 
+  if (!sharedBotShadowGeo) sharedBotShadowGeo = new THREE.PlaneGeometry(1.25, 1.25);
   const shadowDisc = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.25, 1.25),
+    sharedBotShadowGeo,
     new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.45 }),
   );
   shadowDisc.rotation.x = -Math.PI / 2;
@@ -299,157 +384,62 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
 
-  const teamMat = new THREE.MeshStandardMaterial({
-    color: cfg.hexInt,
-    roughness: 0.36,
-    metalness: 0.48,
-    flatShading: true,
-  });
-  const chassisMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.48,
-    metalness: 0.65,
-    flatShading: true,
-  });
-  const jointMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.55,
-    metalness: 0.72,
-    flatShading: true,
-  });
-  const armorMat = new THREE.MeshStandardMaterial({
-    color: 0x94a3b8,
-    roughness: 0.25,
-    metalness: 0.82,
-    flatShading: true,
-  });
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: cfg.hexInt,
-    emissive: cfg.hexInt,
-    emissiveIntensity: 2.0,
-    roughness: 0.15,
-    flatShading: true,
-  });
-  const swordMat = new THREE.MeshStandardMaterial({
+  const bodyMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const armorMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, flatShading: true });
+  const swordMat = new THREE.MeshLambertMaterial({
     color: 0xcbd5e1,
     emissive: 0x38bdf8,
-    emissiveIntensity: 0.65,
-    roughness: 0.2,
-    metalness: 0.75,
+    emissiveIntensity: 0.45,
     flatShading: true,
   });
-  const hitFlashMats = [teamMat, chassisMat, armorMat];
+  const hitFlashMats = [bodyMat, armorMat];
 
-  // Chunky Mech Legs + armored boots
-  const legGeo = new THREE.BoxGeometry(0.24, 0.56, 0.26);
-  const bootGeo = new THREE.BoxGeometry(0.28, 0.16, 0.34);
+  // Legs (1 draw call each, shared geometry)
   const leftLeg = new THREE.Group();
   leftLeg.position.set(-0.16, 0.68, 0);
-  const lLegMesh = new THREE.Mesh(legGeo, chassisMat);
-  lLegMesh.position.y = -0.28;
-  lLegMesh.castShadow = true;
-  const lBoot = new THREE.Mesh(bootGeo, teamMat);
-  lBoot.position.set(0, -0.6, -0.02);
-  leftLeg.add(lLegMesh, lBoot);
+  leftLeg.add(new THREE.Mesh(geos.legGeo, bodyMat));
 
   const rightLeg = new THREE.Group();
   rightLeg.position.set(0.16, 0.68, 0);
-  const rLegMesh = new THREE.Mesh(legGeo, chassisMat);
-  rLegMesh.position.y = -0.28;
-  rLegMesh.castShadow = true;
-  const rBoot = new THREE.Mesh(bootGeo, teamMat);
-  rBoot.position.set(0, -0.6, -0.02);
-  rightLeg.add(rLegMesh, rBoot);
+  rightLeg.add(new THREE.Mesh(geos.legGeo, bodyMat));
   bodyGroup.add(leftLeg, rightLeg);
 
-  // Tapered Mech Torso + glowing chest core + twin jetpack thrusters
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.68, 0.36), teamMat);
-  torso.position.y = 1.02;
-  torso.castShadow = true;
-  bodyGroup.add(torso);
+  // Merged torso + pack + head + crest + visor (1 draw call instead of 8)
+  const bodyMesh = new THREE.Mesh(geos.bodyGeo, bodyMat);
+  bodyGroup.add(bodyMesh);
 
-  const chestCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), glowMat);
-  chestCore.position.set(0, 1.08, -0.2);
-  bodyGroup.add(chestCore);
+  // Merged upgrade armor chestplate + helmet overlay (1 draw call instead of 2)
+  const armorOverlay = new THREE.Mesh(getSharedArmorGeo(), armorMat);
+  armorOverlay.visible = false;
+  bodyGroup.add(armorOverlay);
 
-  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.44, 0.2), jointMat);
-  pack.position.set(0, 1.05, 0.25);
-  pack.castShadow = true;
-  bodyGroup.add(pack);
-  for (const tx of [-0.14, 0.14]) {
-    const vent = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.12, 6), glowMat);
-    vent.position.set(tx, 0.82, 0.26);
-    bodyGroup.add(vent);
-  }
-
-  // Upgrade armor chestplate overlay
-  const armorChest = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.52, 0.42), armorMat);
-  armorChest.position.y = 1.06;
-  armorChest.visible = false;
-  bodyGroup.add(armorChest);
-
-  // Low-poly Mech Helmet + fin crest + glowing visor facing -Z
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.4, 0.44), chassisMat);
-  head.position.y = 1.56;
-  head.castShadow = true;
-  bodyGroup.add(head);
-
-  const helmCrest = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 0.48), teamMat);
-  helmCrest.position.y = 1.82;
-  bodyGroup.add(helmCrest);
-
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.11, 0.05), glowMat);
-  visor.position.set(0, 1.57, -0.22);
-  bodyGroup.add(visor);
-
-  const armorHelm = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.22, 0.5), armorMat);
-  armorHelm.position.y = 1.72;
-  armorHelm.visible = false;
-  bodyGroup.add(armorHelm);
-
-  // Articulated Mech Arms with angled shoulder pauldrons
-  const armGeo = new THREE.BoxGeometry(0.2, 0.58, 0.22);
-  const pldGeo = new THREE.BoxGeometry(0.28, 0.24, 0.34);
-
+  // Articulated Mech Arms (1 draw call each)
   const leftArm = new THREE.Group();
   leftArm.position.set(-0.42, 1.28, 0);
-  const lPld = new THREE.Mesh(pldGeo, teamMat);
-  lPld.position.set(-0.04, 0.06, 0);
-  lPld.rotation.z = 0.22;
-  lPld.castShadow = true;
-  const lArmMesh = new THREE.Mesh(armGeo, chassisMat);
-  lArmMesh.position.y = -0.28;
-  lArmMesh.castShadow = true;
-  leftArm.add(lPld, lArmMesh);
+  leftArm.add(new THREE.Mesh(geos.leftArmGeo, bodyMat));
 
   const rightArm = new THREE.Group();
   rightArm.position.set(0.42, 1.28, 0);
-  const rPld = new THREE.Mesh(pldGeo, teamMat);
-  rPld.position.set(0.04, 0.06, 0);
-  rPld.rotation.z = -0.22;
-  rPld.castShadow = true;
-  const rArmMesh = new THREE.Mesh(armGeo, chassisMat);
-  rArmMesh.position.y = -0.28;
-  rArmMesh.castShadow = true;
-  rightArm.add(rPld, rArmMesh);
+  rightArm.add(new THREE.Mesh(geos.rightArmGeo, bodyMat));
 
-  // Glowing Energy Blade held in right mech manipulator
-  const heldSword = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.82, 0.14), swordMat);
+  if (!sharedBotSwordGeo) sharedBotSwordGeo = new THREE.BoxGeometry(0.075, 0.82, 0.14);
+  const heldSword = new THREE.Mesh(sharedBotSwordGeo, swordMat);
   heldSword.position.set(0, -0.52, -0.28);
   heldSword.rotation.x = Math.PI * 0.36;
   rightArm.add(heldSword);
 
   bodyGroup.add(leftArm, rightArm);
 
-  // Floating health bar group (billboards background and fill together)
+  // Floating health bar group
+  if (!sharedHpBgGeo) sharedHpBgGeo = new THREE.PlaneGeometry(0.95, 0.12);
+  if (!sharedHpFillGeo) sharedHpFillGeo = new THREE.PlaneGeometry(0.9, 0.08);
+  if (!sharedHpBgMat) sharedHpBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide });
+
   const hpBarGroup = new THREE.Group();
   hpBarGroup.position.set(0, 2.22, 0);
-  const hpBg = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.95, 0.12),
-    new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.DoubleSide }),
-  );
+  const hpBg = new THREE.Mesh(sharedHpBgGeo, sharedHpBgMat);
   const hpBarFill = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.9, 0.08),
+    sharedHpFillGeo,
     new THREE.MeshBasicMaterial({ color: cfg.hexInt, side: THREE.DoubleSide }),
   );
   hpBarFill.position.set(0, 0, 0.015);
@@ -482,11 +472,11 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
     rightArm,
     leftLeg,
     rightLeg,
-    armorChest,
-    armorHelm,
+    armorOverlay,
     heldSword,
     hpBarGroup,
     hpBarFill,
+    nameSprite,
     hitFlashMats,
     shadowDisc,
   };
@@ -494,17 +484,15 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
 
 export function applyArmorColorToBot(rig: BotRig, armor: ArmorTier, sword: SwordTier) {
   if (armor === 'leather') {
-    rig.armorChest.visible = false;
-    rig.armorHelm.visible = false;
+    rig.armorOverlay.visible = false;
   } else {
-    rig.armorChest.visible = true;
-    rig.armorHelm.visible = true;
-    const mat = rig.armorChest.material as THREE.MeshStandardMaterial;
+    rig.armorOverlay.visible = true;
+    const mat = rig.armorOverlay.material as THREE.MeshLambertMaterial;
     if (armor === 'chain') mat.color.setHex(0x94a3b8);
     else if (armor === 'iron') mat.color.setHex(0xf1f5f9);
     else mat.color.setHex(0x38bdf8);
   }
-  const sMat = rig.heldSword.material as THREE.MeshStandardMaterial;
+  const sMat = rig.heldSword.material as THREE.MeshLambertMaterial;
   if (sword === 'wood') {
     sMat.color.setHex(0xc28a52);
     sMat.emissive.setHex(0x92400e);
@@ -516,52 +504,90 @@ export function applyArmorColorToBot(rig: BotRig, armor: ArmorTier, sword: Sword
   } else if (sword === 'iron') {
     sMat.color.setHex(0xf8fafc);
     sMat.emissive.setHex(0x93c5fd);
-    sMat.emissiveIntensity = 0.75;
+    sMat.emissiveIntensity = 0.55;
   } else {
     sMat.color.setHex(0x67e8f9);
     sMat.emissive.setHex(0x06b6d4);
-    sMat.emissiveIntensity = 1.65;
+    sMat.emissiveIntensity = 0.95;
   }
 }
 
-export function buildPickupMesh(type: ResourceType): THREE.Object3D {
-  const g = new THREE.Group();
-  if (type === 'iron' || type === 'gold') {
-    const mat = new THREE.MeshStandardMaterial({
-      color: type === 'iron' ? 0xe2e8f0 : 0xfacc15,
-      roughness: type === 'iron' ? 0.22 : 0.16,
-      metalness: 0.88,
-      emissive: type === 'iron' ? 0x94a3b8 : 0xf59e0b,
-      emissiveIntensity: type === 'iron' ? 0.45 : 0.95,
-      flatShading: true,
-    });
-    const ingot = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.18, 0.24), mat);
-    g.add(ingot);
-    const bevel = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.16), mat);
-    bevel.position.y = 0.11;
-    g.add(bevel);
-  } else {
-    const color = type === 'diamond' ? 0x38bdf8 : 0x10b981;
-    const emissive = type === 'diamond' ? 0x0ea5e9 : 0x10b981;
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      roughness: 0.1,
-      metalness: 0.35,
-      emissive,
-      emissiveIntensity: 1.6,
-      flatShading: true,
-    });
-    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), mat);
-    gem.scale.y = 1.4;
-    g.add(gem);
-    const halo = new THREE.Mesh(
-      new THREE.TorusGeometry(0.36, 0.03, 5, 10),
-      new THREE.MeshBasicMaterial({ color }),
-    );
-    halo.rotation.x = Math.PI / 2;
-    g.add(halo);
+interface PickupInstancedAsset {
+  geometry: THREE.BufferGeometry;
+  material: THREE.MeshLambertMaterial;
+}
+
+let sharedPickupInstancedAssets: Record<ResourceType, PickupInstancedAsset> | null = null;
+
+export function getPickupInstancedAssets(): Record<ResourceType, PickupInstancedAsset> {
+  if (!sharedPickupInstancedAssets) {
+    const ingotGeo = new THREE.BoxGeometry(0.42, 0.18, 0.24);
+    const ingotBevelGeo = new THREE.BoxGeometry(0.32, 0.08, 0.16);
+    const gemGeo = new THREE.OctahedronGeometry(0.28, 0);
+    const haloGeo = new THREE.TorusGeometry(0.36, 0.03, 5, 10);
+
+    const ironGeo = mergeColoredParts([
+      { geo: ingotGeo, color: 0xe2e8f0 },
+      { geo: ingotBevelGeo, color: 0xf8fafc, py: 0.11 },
+    ]);
+    const goldGeo = mergeColoredParts([
+      { geo: ingotGeo, color: 0xfacc15 },
+      { geo: ingotBevelGeo, color: 0xfef08a, py: 0.11 },
+    ]);
+    const diamondGeo = mergeColoredParts([
+      { geo: gemGeo, color: 0x38bdf8, sy: 1.4 },
+      { geo: haloGeo, color: 0x7dd3fc, rx: Math.PI / 2 },
+    ]);
+    const emeraldGeo = mergeColoredParts([
+      { geo: gemGeo, color: 0x10b981, sy: 1.4 },
+      { geo: haloGeo, color: 0x6ee7b7, rx: Math.PI / 2 },
+    ]);
+
+    ingotGeo.dispose();
+    ingotBevelGeo.dispose();
+    gemGeo.dispose();
+    haloGeo.dispose();
+
+    sharedPickupInstancedAssets = {
+      iron: {
+        geometry: ironGeo,
+        material: new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          emissive: 0x64748b,
+          emissiveIntensity: 0.35,
+          flatShading: true,
+        }),
+      },
+      gold: {
+        geometry: goldGeo,
+        material: new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          emissive: 0xd97706,
+          emissiveIntensity: 0.45,
+          flatShading: true,
+        }),
+      },
+      diamond: {
+        geometry: diamondGeo,
+        material: new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          emissive: 0x0ea5e9,
+          emissiveIntensity: 0.75,
+          flatShading: true,
+        }),
+      },
+      emerald: {
+        geometry: emeraldGeo,
+        material: new THREE.MeshLambertMaterial({
+          vertexColors: true,
+          emissive: 0x10b981,
+          emissiveIntensity: 0.75,
+          flatShading: true,
+        }),
+      },
+    };
   }
-  return g;
+  return sharedPickupInstancedAssets;
 }
 
 export interface ViewModelRig {
@@ -583,52 +609,56 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const root = new THREE.Group();
   root.position.set(0.46, -0.38, -0.68);
 
-  const gripMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.72, flatShading: true });
+  const gripMat = new THREE.MeshLambertMaterial({ color: 0x334155, flatShading: true });
   const teamGlow = TEAM_CONFIGS[team].hexInt;
 
-  // Low-poly Mech Energy Blade angled crisply in lower-right
+  // Low-poly Mech Energy Blade merged into 2 meshes (hilt/guard + blade)
   const swordGroup = new THREE.Group();
-  const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.21, 0.05), gripMat);
-  const pommel = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.042, 0),
-    new THREE.MeshStandardMaterial({ color: teamGlow, emissive: teamGlow, emissiveIntensity: 1.45, flatShading: true }),
+  const hiltBox = new THREE.BoxGeometry(0.05, 0.21, 0.05);
+  const pommelOct = new THREE.OctahedronGeometry(0.042, 0);
+  const guardBox = new THREE.BoxGeometry(0.24, 0.048, 0.075);
+  const wingBox = new THREE.BoxGeometry(0.075, 0.032, 0.068);
+  const guardCoreBox = new THREE.BoxGeometry(0.072, 0.052, 0.09);
+  const fullerBox = new THREE.BoxGeometry(0.018, 0.34, 0.044);
+
+  const hiltMerged = new THREE.Mesh(
+    mergeColoredParts([
+      { geo: hiltBox, color: 0x334155 },
+      { geo: pommelOct, color: teamGlow, py: -0.115 },
+      { geo: guardBox, color: 0x475569, py: 0.098 },
+      { geo: wingBox, color: 0x475569, px: -0.135, py: 0.125, rz: 0.45 },
+      { geo: wingBox, color: 0x475569, px: 0.135, py: 0.125, rz: -0.45 },
+      { geo: guardCoreBox, color: teamGlow, py: 0.098 },
+      { geo: fullerBox, color: teamGlow, py: 0.31 },
+    ]),
+    new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
   );
-  pommel.position.y = -0.115;
-  const guardMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.85, roughness: 0.24, flatShading: true });
-  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.048, 0.075), guardMat);
-  guard.position.y = 0.098;
-  const wingGeo = new THREE.BoxGeometry(0.075, 0.032, 0.068);
-  const wingL = new THREE.Mesh(wingGeo, guardMat);
-  wingL.position.set(-0.135, 0.125, 0);
-  wingL.rotation.z = 0.45;
-  const wingR = new THREE.Mesh(wingGeo, guardMat);
-  wingR.position.set(0.135, 0.125, 0);
-  wingR.rotation.z = -0.45;
-  const guardCore = new THREE.Mesh(
-    new THREE.BoxGeometry(0.072, 0.052, 0.09),
-    new THREE.MeshStandardMaterial({ color: teamGlow, emissive: teamGlow, emissiveIntensity: 1.55, flatShading: true }),
-  );
-  guardCore.position.y = 0.098;
-  const bladeMat = new THREE.MeshStandardMaterial({
+  hiltBox.dispose();
+  pommelOct.dispose();
+  guardBox.dispose();
+  wingBox.dispose();
+  guardCoreBox.dispose();
+  fullerBox.dispose();
+
+  const bladeMat = new THREE.MeshLambertMaterial({
     color: 0xc28a52,
     emissive: 0x92400e,
-    emissiveIntensity: 0.35,
-    roughness: 0.22,
-    metalness: 0.65,
+    emissiveIntensity: 0.3,
     flatShading: true,
   });
-  const swordBlade = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.46, 0.036), bladeMat);
-  swordBlade.position.y = 0.345;
-  const bladeTip = new THREE.Mesh(new THREE.ConeGeometry(0.054, 0.13, 4), bladeMat);
-  bladeTip.scale.set(1.2, 1, 0.46);
-  bladeTip.rotation.y = Math.PI / 4;
-  bladeTip.position.y = 0.64;
-  const fuller = new THREE.Mesh(
-    new THREE.BoxGeometry(0.018, 0.34, 0.044),
-    new THREE.MeshStandardMaterial({ color: teamGlow, emissive: teamGlow, emissiveIntensity: 1.45, flatShading: true }),
+  const bladeBody = new THREE.BoxGeometry(0.092, 0.46, 0.036);
+  const bladeTip = new THREE.ConeGeometry(0.054, 0.13, 4);
+  const swordBlade = new THREE.Mesh(
+    mergeColoredParts([
+      { geo: bladeBody, color: 0xffffff, py: 0.345 },
+      { geo: bladeTip, color: 0xffffff, py: 0.64, ry: Math.PI / 4, sx: 1.2, sy: 1, sz: 0.46 },
+    ]),
+    bladeMat,
   );
-  fuller.position.y = 0.31;
-  swordGroup.add(hilt, pommel, guard, wingL, wingR, guardCore, swordBlade, bladeTip, fuller);
+  bladeBody.dispose();
+  bladeTip.dispose();
+
+  swordGroup.add(hiltMerged, swordBlade);
   swordGroup.position.set(0.06, -0.06, -0.05);
   swordGroup.rotation.set(0.28, -0.52, 0.26);
   root.add(swordGroup);
@@ -638,12 +668,10 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const pShaft = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.56, 0.055), gripMat);
   const pickHead = new THREE.Mesh(
     new THREE.BoxGeometry(0.48, 0.095, 0.075),
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       color: 0x94a3b8,
       emissive: 0x38bdf8,
-      emissiveIntensity: 0.35,
-      roughness: 0.24,
-      metalness: 0.8,
+      emissiveIntensity: 0.3,
       flatShading: true,
     }),
   );
@@ -657,7 +685,7 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const blockGroup = new THREE.Group();
   const blockMesh = new THREE.Mesh(
     new THREE.BoxGeometry(0.32, 0.32, 0.32),
-    new THREE.MeshStandardMaterial({ color: teamGlow, roughness: 0.48, metalness: 0.32, flatShading: true }),
+    new THREE.MeshLambertMaterial({ color: teamGlow, flatShading: true }),
   );
   blockGroup.rotation.set(0.22, 0.62, 0);
   blockGroup.position.set(0.02, 0.04, 0.05);
@@ -669,12 +697,10 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const appleGroup = new THREE.Group();
   const apple = new THREE.Mesh(
     new THREE.DodecahedronGeometry(0.14, 0),
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       color: 0xfacc15,
-      roughness: 0.2,
-      metalness: 0.78,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.15,
+      emissiveIntensity: 0.75,
       flatShading: true,
     }),
   );
@@ -688,11 +714,10 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const fireballGroup = new THREE.Group();
   const fbCore = new THREE.Mesh(
     new THREE.DodecahedronGeometry(0.14, 0),
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       color: 0xfb923c,
       emissive: 0xf97316,
-      emissiveIntensity: 2.2,
-      roughness: 0.2,
+      emissiveIntensity: 1.1,
       flatShading: true,
     }),
   );
@@ -704,12 +729,10 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const pearlGroup = new THREE.Group();
   const pearl = new THREE.Mesh(
     new THREE.OctahedronGeometry(0.14, 0),
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       color: 0x2dd4bf,
       emissive: 0x14b8a6,
-      emissiveIntensity: 1.9,
-      roughness: 0.15,
-      metalness: 0.55,
+      emissiveIntensity: 0.95,
       flatShading: true,
     }),
   );
@@ -732,12 +755,10 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   const stickGroup = new THREE.Group();
   const stick = new THREE.Mesh(
     new THREE.BoxGeometry(0.055, 0.66, 0.055),
-    new THREE.MeshStandardMaterial({
+    new THREE.MeshLambertMaterial({
       color: 0xc084fc,
       emissive: 0x9333ea,
-      emissiveIntensity: 1.65,
-      roughness: 0.3,
-      metalness: 0.55,
+      emissiveIntensity: 0.95,
       flatShading: true,
     }),
   );

@@ -23,7 +23,7 @@ function finalizeTexture(canvas: HTMLCanvasElement, maxAniso: number, isColor = 
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestMipmapLinearFilter;
   tex.generateMipmaps = true;
-  tex.anisotropy = Math.min(8, maxAniso || 1);
+  tex.anisotropy = Math.min(2, maxAniso || 1);
   if (isColor) {
     tex.colorSpace = THREE.SRGBColorSpace;
   }
@@ -89,7 +89,7 @@ function drawNoisyBlock(
 }
 
 export interface MaterialBank {
-  blocks: Record<BlockType, THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[]>;
+  blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]>;
   contactShadowTex: THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -105,7 +105,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     return t;
   };
 
-  const trackMat = (mat: THREE.MeshStandardMaterial) => {
+  const trackMat = (mat: THREE.MeshLambertMaterial) => {
     mat.flatShading = true;
     createdMaterials.push(mat);
     return mat;
@@ -151,7 +151,6 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   stone.ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
   stone.ctx.fillRect(1, 16, 14, 1);
   stone.ctx.fillRect(17, 1, 14, 1);
-  // Subtle corner bolts
   stone.ctx.fillStyle = '#536072';
   for (const [bx, by] of [
     [3, 3],
@@ -175,7 +174,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   cobble.ctx.fillRect(16, 22, 1, 10);
   const cobbleTex = trackTex(cobble.canvas);
 
-  // Deepslate (dark gunmetal mech hull plating!)
+  // Deepslate (dark gunmetal mech hull plating)
   const deep = makeCanvas();
   drawNoisyBlock(deep.ctx, [56, 66, 84], 16, 53, 0.22, true);
   deep.ctx.fillStyle = '#1f2633';
@@ -227,7 +226,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   }
   const obsidianTex = trackTex(obsidian.canvas);
 
-  // Team mech composite wool blocks with subtle glowing seam accent feel
+  // Team mech composite wool blocks
   const makeWool = (rgb: [number, number, number], seed: number) => {
     const c = makeCanvas();
     drawNoisyBlock(c.ctx, rgb, 16, seed, 0.16, true);
@@ -245,7 +244,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const woolYellowTex = makeWool([236, 188, 36], 107);
   const woolGreenTex = makeWool([42, 198, 98], 109);
 
-  // Forge plate (industrial reactor floor pad)
+  // Forge plate
   const forge = makeCanvas();
   drawNoisyBlock(forge.ctx, [72, 78, 92], 14, 121, 0.22, true);
   forge.ctx.strokeStyle = '#f2c15a';
@@ -257,7 +256,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   forge.ctx.fillRect(13, 13, 6, 6);
   const forgeTex = trackTex(forge.canvas);
 
-  // Ore / Energy core shrine blocks (Gold, Diamond, Emerald)
+  // Ore / Energy core shrine blocks
   const makeGemBlock = (outer: string, mid: string, core: string, hi: string) => {
     const c = makeCanvas();
     c.ctx.fillStyle = outer;
@@ -269,7 +268,6 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     c.ctx.fillStyle = hi;
     c.ctx.fillRect(7, 7, 10, 4);
     c.ctx.fillRect(7, 7, 4, 12);
-    // Tech grid crossbar
     c.ctx.fillStyle = 'rgba(0,0,0,0.22)';
     c.ctx.fillRect(2, 15, 28, 2);
     c.ctx.fillRect(15, 2, 2, 28);
@@ -280,7 +278,7 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const diamondBlockTex = makeGemBlock('#136985', '#2ec4e8', '#7cf0ff', '#e0fbff');
   const emeraldBlockTex = makeGemBlock('#0f6333', '#22b862', '#52f295', '#d0ffe2');
 
-  // Lantern (high-output glowing mech beacon)
+  // Lantern
   const lantern = makeCanvas();
   lantern.ctx.fillStyle = '#2d3340';
   lantern.ctx.fillRect(0, 0, 32, 32);
@@ -304,89 +302,73 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   const contactShadowTex = new THREE.CanvasTexture(shC.canvas);
   createdTextures.push(contactShadowTex);
 
-  const grassMat = [
-    trackMat(new THREE.MeshStandardMaterial({ map: grassSideTex, roughness: 0.88, metalness: 0.04 })),
-    trackMat(new THREE.MeshStandardMaterial({ map: grassSideTex, roughness: 0.88, metalness: 0.04 })),
-    trackMat(new THREE.MeshStandardMaterial({ map: grassTopTex, roughness: 0.85, metalness: 0.04 })),
-    trackMat(new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 0.94, metalness: 0.0 })),
-    trackMat(new THREE.MeshStandardMaterial({ map: grassSideTex, roughness: 0.88, metalness: 0.04 })),
-    trackMat(new THREE.MeshStandardMaterial({ map: grassSideTex, roughness: 0.88, metalness: 0.04 })),
-  ];
+  const grassSideMat = trackMat(new THREE.MeshLambertMaterial({ map: grassSideTex }));
+  const grassTopMat = trackMat(new THREE.MeshLambertMaterial({ map: grassTopTex }));
+  const dirtMat = trackMat(new THREE.MeshLambertMaterial({ map: dirtTex }));
+  const grassMat = [grassSideMat, grassSideMat, grassTopMat, dirtMat, grassSideMat, grassSideMat];
 
-  const blocks: Record<BlockType, THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[]> = {
+  const blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]> = {
     grass: grassMat,
-    dirt: trackMat(new THREE.MeshStandardMaterial({ map: dirtTex, roughness: 0.94, metalness: 0.02 })),
-    stone: trackMat(new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.62, metalness: 0.22 })),
-    cobble: trackMat(new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.68, metalness: 0.2 })),
-    deepslate: trackMat(new THREE.MeshStandardMaterial({ map: deepTex, roughness: 0.44, metalness: 0.55 })),
-    wood_log: trackMat(new THREE.MeshStandardMaterial({ map: logTex, roughness: 0.78, metalness: 0.12 })),
-    planks: trackMat(new THREE.MeshStandardMaterial({ map: planksTex, roughness: 0.74, metalness: 0.08 })),
-    endstone: trackMat(new THREE.MeshStandardMaterial({ map: endstoneTex, roughness: 0.66, metalness: 0.15 })),
+    dirt: dirtMat,
+    stone: trackMat(new THREE.MeshLambertMaterial({ map: stoneTex })),
+    cobble: trackMat(new THREE.MeshLambertMaterial({ map: cobbleTex })),
+    deepslate: trackMat(new THREE.MeshLambertMaterial({ map: deepTex })),
+    wood_log: trackMat(new THREE.MeshLambertMaterial({ map: logTex })),
+    planks: trackMat(new THREE.MeshLambertMaterial({ map: planksTex })),
+    endstone: trackMat(new THREE.MeshLambertMaterial({ map: endstoneTex })),
     obsidian: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: obsidianTex,
-        roughness: 0.25,
-        metalness: 0.58,
-        emissive: new THREE.Color(0x4c1d95),
-        emissiveIntensity: 0.25,
+        emissive: 0x4c1d95,
+        emissiveIntensity: 0.28,
       }),
     ),
-    wool_red: trackMat(new THREE.MeshStandardMaterial({ map: woolRedTex, roughness: 0.56, metalness: 0.24 })),
-    wool_blue: trackMat(new THREE.MeshStandardMaterial({ map: woolBlueTex, roughness: 0.56, metalness: 0.24 })),
-    wool_yellow: trackMat(new THREE.MeshStandardMaterial({ map: woolYellowTex, roughness: 0.56, metalness: 0.24 })),
-    wool_green: trackMat(new THREE.MeshStandardMaterial({ map: woolGreenTex, roughness: 0.56, metalness: 0.24 })),
+    wool_red: trackMat(new THREE.MeshLambertMaterial({ map: woolRedTex })),
+    wool_blue: trackMat(new THREE.MeshLambertMaterial({ map: woolBlueTex })),
+    wool_yellow: trackMat(new THREE.MeshLambertMaterial({ map: woolYellowTex })),
+    wool_green: trackMat(new THREE.MeshLambertMaterial({ map: woolGreenTex })),
     forge_plate: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: forgeTex,
-        roughness: 0.36,
-        metalness: 0.72,
-        emissive: new THREE.Color(0xd97706),
+        emissive: 0xd97706,
         emissiveIntensity: 0.22,
       }),
     ),
     gold_block: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: goldBlockTex,
-        roughness: 0.2,
-        metalness: 0.88,
-        emissive: new THREE.Color(0xf59e0b),
-        emissiveIntensity: 0.42,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.35,
       }),
     ),
     diamond_block: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: diamondBlockTex,
-        roughness: 0.18,
-        metalness: 0.45,
-        emissive: new THREE.Color(0x0ea5e9),
-        emissiveIntensity: 1.28,
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 0.65,
       }),
     ),
     emerald_block: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: emeraldBlockTex,
-        roughness: 0.18,
-        metalness: 0.42,
-        emissive: new THREE.Color(0x10b981),
-        emissiveIntensity: 1.32,
+        emissive: 0x10b981,
+        emissiveIntensity: 0.65,
       }),
     ),
     glass_trim: trackMat(
-      new THREE.MeshStandardMaterial({ color: 0xe0f2fe, roughness: 0.1, metalness: 0.2, transparent: true, opacity: 0.5 }),
+      new THREE.MeshLambertMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.5 }),
     ),
     lantern: trackMat(
-      new THREE.MeshStandardMaterial({
+      new THREE.MeshLambertMaterial({
         map: lanternTex,
-        roughness: 0.25,
-        metalness: 0.12,
-        emissive: new THREE.Color(0xffb845),
-        emissiveIntensity: 1.42,
+        emissive: 0xffb845,
+        emissiveIntensity: 0.85,
       }),
     ),
-    bed_red: trackMat(new THREE.MeshStandardMaterial({ map: woolRedTex, roughness: 0.5 })),
-    bed_blue: trackMat(new THREE.MeshStandardMaterial({ map: woolBlueTex, roughness: 0.5 })),
-    bed_yellow: trackMat(new THREE.MeshStandardMaterial({ map: woolYellowTex, roughness: 0.5 })),
-    bed_green: trackMat(new THREE.MeshStandardMaterial({ map: woolGreenTex, roughness: 0.5 })),
+    bed_red: trackMat(new THREE.MeshLambertMaterial({ map: woolRedTex })),
+    bed_blue: trackMat(new THREE.MeshLambertMaterial({ map: woolBlueTex })),
+    bed_yellow: trackMat(new THREE.MeshLambertMaterial({ map: woolYellowTex })),
+    bed_green: trackMat(new THREE.MeshLambertMaterial({ map: woolGreenTex })),
   };
 
   return {

@@ -11,6 +11,13 @@ import {
   resetInventoryOnDeath,
 } from './rules';
 import { DEFAULT_INVENTORY, DEFAULT_UPGRADES, DIAMOND_ISLANDS, TEAM_CONFIGS, TEAM_ORDER } from './types';
+import {
+  BRIDGE_PLACE_INTERVAL,
+  CROUCH_HEIGHT_DROP,
+  MAX_PLACE_REACH,
+  resolveBlockPlacement,
+  resolveBridgePlacementTarget,
+} from './bridging';
 import { VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
 
 test('world generation creates all 4 team bases, beds, forge pads, diamond islands, and center citadel', () => {
@@ -168,4 +175,93 @@ test('crosshair rayIntersectsAABB accurately hits and misses enemy hitboxes', ()
   // Target beyond maxDist misses
   const missFar = rayIntersectsAABB(0, 2.0, 0, 0, 0, -1, -0.45, 1.0, -8.45, 0.45, 2.8, -7.55, 5.0);
   assert.equal(missFar, null);
+});
+
+test('hasImmediateSupport protects crouch edges even above lower islands', () => {
+  const world = new VoxelWorld();
+  // Platform block at (0, 0, 20) and a lower platform far below at (0, -4, 19)
+  world.set(0, 0, 20, 'stone', true);
+  world.set(0, -4, 19, 'stone', true);
+
+  assert.equal(world.hasImmediateSupport(0.5, 1.0, 20.5, 0.55), true);
+  // Stepping to z = 19.8 has no immediate support within 0.55 drop despite the block at y=-4
+  assert.equal(world.hasImmediateSupport(0.5, 1.0, 19.8, 0.55), false);
+});
+
+test('bridging places directly beneath void or 1 block in movement direction within 4.5 reach', () => {
+  assert.equal(CROUCH_HEIGHT_DROP, 0.5);
+  assert.equal(MAX_PLACE_REACH, 4.5);
+  assert.equal(BRIDGE_PLACE_INTERVAL, 0.15);
+
+  const world = new VoxelWorld();
+  world.set(0, 0, 20, 'wool_blue', false, 'blue');
+
+  // Standing on (0,0,20) crouching and moving backward toward -Z places (0,0,19)
+  const targetBack = resolveBridgePlacementTarget({
+    px: 0.5,
+    py: 1.0,
+    pz: 20.2,
+    eyeHeight: 1.06,
+    yaw: Math.PI, // looking +Z while stepping -Z
+    pitch: -0.4,
+    moveX: 0,
+    moveZ: -3.0,
+    crouching: true,
+    playerHalfW: 0.3,
+    playerHeight: 1.25,
+    world,
+  });
+  assert.deepEqual(targetBack, { x: 0, y: 0, z: 19 });
+
+  // Moving sideways (+X) places 1 block ahead in movement direction (1,0,20)
+  const targetSide = resolveBridgePlacementTarget({
+    px: 0.8,
+    py: 1.0,
+    pz: 20.5,
+    eyeHeight: 1.06,
+    yaw: 0,
+    pitch: -0.3,
+    moveX: 3.0,
+    moveZ: 0,
+    crouching: true,
+    playerHalfW: 0.3,
+    playerHeight: 1.25,
+    world,
+  });
+  assert.deepEqual(targetSide, { x: 1, y: 0, z: 20 });
+
+  // Standing directly over void places right beneath current cell (5,0,20)
+  const targetVoid = resolveBridgePlacementTarget({
+    px: 5.5,
+    py: 1.0,
+    pz: 20.5,
+    eyeHeight: 1.06,
+    yaw: 0,
+    pitch: -0.1,
+    moveX: 0,
+    moveZ: -3.0,
+    crouching: false,
+    playerHalfW: 0.3,
+    playerHeight: 1.25,
+    world,
+  });
+  assert.deepEqual(targetVoid, { x: 5, y: 0, z: 20 });
+
+  // Distant target fails reach limit of 4.5 blocks
+  world.set(0, 1, 14, 'wool_blue', false, 'blue');
+  const targetTooFar = resolveBlockPlacement({
+    px: 0.5,
+    py: 1.0,
+    pz: 20.5,
+    eyeHeight: 1.56,
+    yaw: 0,
+    pitch: 0,
+    moveX: 0,
+    moveZ: 0,
+    crouching: false,
+    playerHalfW: 0.3,
+    playerHeight: 1.75,
+    world,
+  });
+  assert.equal(targetTooFar, null);
 });

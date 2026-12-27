@@ -1,9 +1,24 @@
 import React, { useState } from 'react';
-import { ChevronLeft, ChevronRight, Crosshair, Maximize2, Minimize2, Pause, RotateCw, ShoppingBag, Volume2, VolumeX, X } from 'lucide-react';
+import {
+  ArrowUp,
+  Box,
+  Camera,
+  ChevronDown,
+  Maximize2,
+  Minimize2,
+  Pause,
+  RotateCw,
+  ShoppingBag,
+  Swords,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { formatMatchTime, totalBlocksInInventory } from '../game/rules';
 import { GameHudSnapshot, PLAYER_TEAM, TEAM_CONFIGS, UpgradeId } from '../game/types';
 import { BedStatusIcon, ItemIcon, ResourceIcon } from './GameIcons';
 import { ShopModal } from './ShopModal';
+import { VirtualJoystick } from './VirtualJoystick';
 
 interface HudOverlayProps {
   hud: GameHudSnapshot;
@@ -21,6 +36,8 @@ interface HudOverlayProps {
   onVirtualKey: (code: string, down: boolean) => void;
   onPrimary: () => void;
   onSecondary: () => void;
+  onToggleCrouch?: () => void;
+  onPlaceHold?: (down: boolean) => void;
 }
 
 export const HudOverlay: React.FC<HudOverlayProps> = ({
@@ -39,8 +56,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onVirtualKey,
   onPrimary,
   onSecondary,
+  onToggleCrouch,
+  onPlaceHold,
 }) => {
   const [hideRotateHint, setHideRotateHint] = useState(false);
+  const [pressedBtn, setPressedBtn] = useState<string | null>(null);
   const { inventory } = hud;
   const totalBlocks = totalBlocksInInventory(inventory);
   const myTeamState = hud.teams.find((t) => t.id === PLAYER_TEAM)!;
@@ -58,7 +78,38 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     setHideRotateHint(true);
   };
 
-  const holdKeyHandlers = (code: string) => ({
+  const tapButtonHandlers = (action: () => void, visualId?: string) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+      e.currentTarget.blur();
+      if (visualId) setPressedBtn(visualId);
+      action();
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
+    },
+    onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
+    },
+    onPointerLeave: () => {
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
+    },
+    onTouchStart: (e: React.TouchEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (e.detail === 0) {
+        action();
+      }
+    },
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault(),
+  });
+
+  const holdKeyHandlers = (code: string, visualId?: string) => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
       e.preventDefault();
@@ -67,18 +118,30 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       } catch {
         // ignore synthetic/released pointer capture errors
       }
+      if (visualId) setPressedBtn(visualId);
       onVirtualKey(code, true);
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
       onVirtualKey(code, false);
     },
     onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.stopPropagation();
+      if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
       onVirtualKey(code, false);
     },
     onPointerLeave: (e: React.PointerEvent<HTMLButtonElement>) => {
-      if (e.buttons === 0) onVirtualKey(code, false);
+      if (e.buttons === 0) {
+        if (visualId) setPressedBtn((curr) => (curr === visualId ? null : curr));
+        onVirtualKey(code, false);
+      }
+    },
+    onTouchStart: (e: React.TouchEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+    },
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
     },
     onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault(),
   });
@@ -102,7 +165,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* Peripheral damage flash */}
       {hud.damageFlash > 0.01 && (
         <div
-          className="fixed inset-0 pointer-events-none"
+          className="fixed inset-0 z-0 pointer-events-none"
           style={{
             background: `radial-gradient(circle at center, transparent 48%, rgba(239, 68, 68, ${hud.damageFlash * 0.65}) 100%)`,
           }}
@@ -112,157 +175,167 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {/* Critical low HP subtle edge warning */}
       {hud.alive && hud.hp <= 6 && hud.phase === 'playing' && (
         <div
-          className="fixed inset-0 pointer-events-none"
+          className="fixed inset-0 z-0 pointer-events-none"
           style={{
             background: 'radial-gradient(circle at center, transparent 58%, rgba(220, 38, 38, 0.32) 100%)',
           }}
         />
       )}
 
-      {/* Top HUD Bar: side-by-side on desktop & landscape, cleanly wrapped on narrow portrait */}
+      {/* Top Status Bar: HP, Iron/Gold counts, Bed status + Top-right 52px SHOP button */}
       {hud.phase === 'playing' && (
-        <div className="fixed top-3 [@media(max-height:520px)]:top-2 inset-x-3 [@media(max-height:520px)]:inset-x-2.5 flex items-start justify-between gap-2 [@media(max-width:640px)]:flex-wrap">
-          {/* Top-Left: Authentic 4-Team Bed Status Strip + Match Clock */}
-          <div className="flex flex-col gap-1.5 [@media(max-width:640px)]:gap-1">
-            <div className="hud-panel rounded-xl px-3 [@media(max-height:520px)]:px-2.5 [@media(max-width:480px)]:px-2 py-2 [@media(max-height:520px)]:py-1.5 [@media(max-width:480px)]:py-1.5 flex items-center gap-3 [@media(max-height:520px)]:gap-2 [@media(max-width:480px)]:gap-1.5">
-              {hud.teams.map((t) => {
-                const cfg = TEAM_CONFIGS[t.id];
-                return (
-                  <div
-                    key={t.id}
-                    className={`flex items-center gap-1.5 [@media(max-height:520px)]:gap-1 [@media(max-width:480px)]:gap-0.5 ${t.eliminated ? 'opacity-40' : ''}`}
-                    title={`${cfg.name} Team`}
-                  >
-                    <span
-                      className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4 rounded font-display text-xs [@media(max-height:520px)]:text-[10px] [@media(max-width:480px)]:text-[10px] font-bold flex items-center justify-center text-slate-950"
-                      style={{ backgroundColor: cfg.hex }}
+        <div
+          data-testid="top-status-bar"
+          className="fixed top-2.5 [@media(max-height:520px)]:top-2 inset-x-2.5 z-20 pointer-events-none flex items-start justify-between gap-2"
+        >
+          {/* Top-Left: Team Bed Status + Compact HP + Iron/Gold */}
+          <div className="flex flex-col gap-1.5 pointer-events-none min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap pointer-events-none">
+              {/* Bed Status Strip */}
+              <div
+                data-testid="top-bed-status"
+                className="hud-panel rounded-xl px-2 sm:px-2.5 py-1.5 flex items-center gap-1.5 sm:gap-2 pointer-events-none shrink-0"
+              >
+                {hud.teams.map((t) => {
+                  const cfg = TEAM_CONFIGS[t.id];
+                  return (
+                    <div
+                      key={t.id}
+                      className={`flex items-center gap-0.5 ${t.eliminated ? 'opacity-35' : ''}`}
+                      title={`${cfg.name} Team`}
                     >
-                      {cfg.short}
-                    </span>
-                    <BedStatusIcon alive={t.bedAlive} color={cfg.hex} className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-                    <span className="font-mono-num text-xs [@media(max-height:520px)]:text-[11px] [@media(max-width:480px)]:text-[10px] font-bold text-slate-200">{t.aliveCount}</span>
-                  </div>
-                );
-              })}
-              <div className="h-4 w-px bg-white/15 mx-0.5" />
-              <span className="font-mono-num text-xs [@media(max-height:520px)]:text-[11px] [@media(max-width:480px)]:text-[10px] font-bold text-amber-200">
-                {formatMatchTime(hud.matchTimeSec)}
-              </span>
+                      <span
+                        className="w-4 h-4 rounded font-display text-[10px] font-bold flex items-center justify-center text-slate-950"
+                        style={{ backgroundColor: cfg.hex }}
+                      >
+                        {cfg.short}
+                      </span>
+                      <BedStatusIcon alive={t.bedAlive} color={cfg.hex} className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      <span className="font-mono-num text-[10px] font-bold text-slate-200">{t.aliveCount}</span>
+                    </div>
+                  );
+                })}
+                <div className="h-3.5 w-px bg-white/15 hidden sm:block" />
+                <span className="font-mono-num text-[10px] font-bold text-amber-200 hidden sm:inline">
+                  {formatMatchTime(hud.matchTimeSec)}
+                </span>
+              </div>
+
+              {/* Iron & Gold (+ Diamond/Emerald on wider screens) */}
+              <div className="hud-panel rounded-xl px-2 sm:px-2.5 py-1.5 flex items-center gap-2 sm:gap-2.5 font-mono-num text-xs font-bold pointer-events-none shrink-0">
+                <span className="flex items-center gap-1 text-slate-100" data-testid="res-iron">
+                  <ResourceIcon type="iron" className="w-3.5 h-3.5" />
+                  {inventory.iron}
+                </span>
+                <span className="flex items-center gap-1 text-amber-300" data-testid="res-gold">
+                  <ResourceIcon type="gold" className="w-3.5 h-3.5" />
+                  {inventory.gold}
+                </span>
+                <span className="hidden sm:flex items-center gap-1 text-sky-300" data-testid="res-diamond">
+                  <ResourceIcon type="diamond" className="w-3.5 h-3.5" />
+                  {inventory.diamond}
+                </span>
+                <span className="hidden sm:flex items-center gap-1 text-emerald-300" data-testid="res-emerald">
+                  <ResourceIcon type="emerald" className="w-3.5 h-3.5" />
+                  {inventory.emerald}
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3 px-2 text-xs [@media(max-height:520px)]:text-[11px] [@media(max-width:480px)]:text-[10px] font-mono-num font-bold text-white hud-text-shadow">
-              <span>Kills {hud.kills}</span>
-              <span className="text-white/50">·</span>
-              <span>Beds {hud.bedsBroken}</span>
-              <span className="text-white/50">·</span>
-              <span className="text-sky-200">{inventory.armor.toUpperCase()}</span>
+            {/* Clean Top HP Bar + Bed/Kill Summary */}
+            <div className="flex items-center gap-2 pointer-events-none flex-wrap">
+              <div
+                data-testid="top-hp-bar"
+                className="w-32 sm:w-48 h-4 rounded-lg bg-slate-950/85 border border-white/25 overflow-hidden relative shadow-md pointer-events-none shrink-0"
+              >
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{
+                    width: `${hpPct}%`,
+                    background: hud.hp <= 6 ? '#ef4444' : '#22c55e',
+                  }}
+                />
+                {absPct > 0 && (
+                  <div
+                    className="h-full absolute top-0 left-0 bg-amber-300/75"
+                    style={{ width: `${Math.min(100, absPct)}%` }}
+                  />
+                )}
+                <span className="absolute inset-0 flex items-center justify-center font-mono-num text-[10px] font-bold text-white hud-text-shadow whitespace-nowrap">
+                  {Math.ceil(hud.hp)}/{hud.maxHp} HP
+                  {hud.absorptionHp > 0 ? ` +${Math.ceil(hud.absorptionHp)}` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-mono-num font-bold text-white hud-text-shadow pointer-events-none whitespace-nowrap">
+                <span>{myTeamState.bedAlive ? 'BED OK' : 'NO BED'}</span>
+                <span className="text-white/50">·</span>
+                <span>K {hud.kills}</span>
+              </div>
             </div>
           </div>
 
-          {/* Top-Right: Resource Counters + Utility Buttons */}
-          <div className="flex items-center gap-2 [@media(max-height:520px)]:gap-1.5 [@media(max-width:480px)]:w-full [@media(max-width:480px)]:justify-between">
-            <div className="hud-panel rounded-xl px-3 [@media(max-height:520px)]:px-2.5 [@media(max-width:480px)]:px-2.5 py-2 [@media(max-height:520px)]:py-1.5 [@media(max-width:480px)]:py-1.5 flex items-center gap-3 [@media(max-height:520px)]:gap-2 [@media(max-width:480px)]:gap-2 font-mono-num text-sm [@media(max-height:520px)]:text-xs [@media(max-width:480px)]:text-xs font-bold">
-              <span className="flex items-center gap-1 text-slate-100" data-testid="res-iron">
-                <ResourceIcon type="iron" className="w-4 h-4 [@media(max-height:520px)]:w-3.5 [@media(max-height:520px)]:h-3.5" />
-                {inventory.iron}
-              </span>
-              <span className="flex items-center gap-1 text-amber-300" data-testid="res-gold">
-                <ResourceIcon type="gold" className="w-4 h-4 [@media(max-height:520px)]:w-3.5 [@media(max-height:520px)]:h-3.5" />
-                {inventory.gold}
-              </span>
-              <span className="flex items-center gap-1 text-sky-300" data-testid="res-diamond">
-                <ResourceIcon type="diamond" className="w-4 h-4 [@media(max-height:520px)]:w-3.5 [@media(max-height:520px)]:h-3.5" />
-                {inventory.diamond}
-              </span>
-              <span className="flex items-center gap-1 text-emerald-300" data-testid="res-emerald">
-                <ResourceIcon type="emerald" className="w-4 h-4 [@media(max-height:520px)]:w-3.5 [@media(max-height:520px)]:h-3.5" />
-                {inventory.emerald}
-              </span>
-            </div>
+          {/* Top-Right: 52px SHOP Circle anchored at corner + Compact Utility Buttons */}
+          <div className="flex flex-col sm:flex-row-reverse items-end sm:items-start gap-1.5 pointer-events-none shrink-0">
+            {/* SHOP Button: 52px circle at top-right corner */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="shop-btn"
+              data-pressed={pressedBtn === 'shop' ? 'true' : 'false'}
+              {...tapButtonHandlers(onToggleShop, 'shop')}
+              aria-label="Open Item Shop"
+              title="Item Shop [B]"
+              className={`pointer-events-auto touch-none select-none w-[52px] h-[52px] rounded-full flex flex-col items-center justify-center gap-0.5 border-2 font-bold cursor-pointer transition-transform shrink-0 ${
+                hud.shopOpen || pressedBtn === 'shop'
+                  ? 'bg-amber-400 text-slate-950 border-amber-100 scale-95 shadow-[0_0_20px_rgba(251,191,36,0.6)]'
+                  : 'bg-slate-950/85 text-amber-300 border-amber-400 shadow-[0_6px_18px_rgba(2,6,23,0.6)] hover:bg-slate-900'
+              }`}
+            >
+              <ShoppingBag className="w-4 h-4 leading-none" strokeWidth={2.4} />
+              <span className="text-[9px] font-display leading-none tracking-wide">SHOP</span>
+            </button>
 
-            <div className="flex items-center gap-1.5 pointer-events-auto">
-              {onTogglePointerLock && (
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  data-testid="lock-aim-btn"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onTogglePointerLock();
-                  }}
-                  aria-label={hud.pointerLocked ? 'Unlock Aim' : 'Lock Aim'}
-                  title={hud.pointerLocked ? 'Aim Locked (Esc to release)' : 'Lock Mouse Aim (or double-click canvas)'}
-                  className={`voxel-btn desktop-only-btn [@media(max-width:640px)]:hidden hud-panel w-10 h-10 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 rounded-xl items-center justify-center cursor-pointer ${
-                    hud.pointerLocked
-                      ? 'text-slate-950 bg-amber-400 border-amber-200'
-                      : 'text-sky-200 hover:text-white'
-                  }`}
-                >
-                  <Crosshair className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4" />
-                </button>
-              )}
+            <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-none">
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleShop();
-                }}
-                aria-label="Open Item Shop"
-                title="Item Shop [B]"
-                className="voxel-btn hud-panel w-10 h-10 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl flex items-center justify-center text-amber-300 hover:text-amber-200 cursor-pointer"
-              >
-                <ShoppingBag className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onToggleMute();
-                }}
+                data-testid="mute-btn"
+                {...tapButtonHandlers(onToggleMute, 'mute')}
                 aria-label={hud.muted ? 'Unmute Audio' : 'Mute Audio'}
                 title="Mute [M]"
-                className="voxel-btn hud-panel w-10 h-10 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl flex items-center justify-center text-slate-200 hover:text-white cursor-pointer"
+                className={`voxel-btn hud-panel pointer-events-auto touch-none select-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-200 hover:text-white cursor-pointer ${
+                  pressedBtn === 'mute' ? 'scale-90 brightness-125 border-white/60' : ''
+                }`}
               >
-                {hud.muted ? (
-                  <VolumeX className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-                ) : (
-                  <Volume2 className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-                )}
+                {hud.muted ? <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
               </button>
               {onToggleFullscreen && (
                 <button
                   type="button"
                   tabIndex={-1}
                   data-testid="fullscreen-btn"
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    onToggleFullscreen();
-                  }}
+                  {...tapButtonHandlers(onToggleFullscreen, 'fullscreen')}
                   aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
                   title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-                  className="voxel-btn hud-panel w-10 h-10 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl flex items-center justify-center text-sky-200 hover:text-white cursor-pointer"
+                  className={`voxel-btn hud-panel pointer-events-auto touch-none select-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-sky-200 hover:text-white cursor-pointer ${
+                    pressedBtn === 'fullscreen' ? 'scale-90 brightness-125 border-sky-300' : ''
+                  }`}
                 >
-                  {isFullscreen ? (
-                    <Minimize2 className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-                  ) : (
-                    <Maximize2 className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
-                  )}
+                  {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Maximize2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
                 </button>
               )}
               <button
                 type="button"
                 tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onTogglePause();
-                }}
+                data-testid="pause-btn"
+                {...tapButtonHandlers(onTogglePause, 'pause')}
                 aria-label="Pause Game"
                 title="Pause [P]"
-                className="voxel-btn hud-panel w-10 h-10 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl flex items-center justify-center text-slate-200 hover:text-white cursor-pointer"
+                className={`voxel-btn hud-panel pointer-events-auto touch-none select-none w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center text-slate-200 hover:text-white cursor-pointer ${
+                  pressedBtn === 'pause' ? 'scale-90 brightness-125 border-white/60' : ''
+                }`}
               >
-                <Pause className="w-5 h-5 [@media(max-height:520px)]:w-4 [@media(max-height:520px)]:h-4 [@media(max-width:480px)]:w-4 [@media(max-width:480px)]:h-4" />
+                <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             </div>
           </div>
@@ -271,21 +344,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Non-blocking portrait-to-landscape rotate hint */}
       {!hideRotateHint && hud.phase === 'playing' && (
-        <div className="landscape-only-hint fixed top-28 left-1/2 -translate-x-1/2 z-30 pointer-events-auto items-center gap-2 hud-panel rounded-full px-3.5 py-1.5 whitespace-nowrap">
-          <RotateCw className="w-4 h-4 text-amber-300 shrink-0" />
-          <span className="text-xs font-bold text-white">Rotate phone for horizontal play</span>
+        <div className="landscape-only-hint fixed top-[120px] left-1/2 -translate-x-1/2 z-30 pointer-events-none items-center gap-2 hud-panel rounded-full px-3 py-1.5 whitespace-nowrap">
+          <RotateCw className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+          <span className="text-[11px] font-bold text-white">Rotate for horizontal play</span>
           <button
             type="button"
-            onClick={requestLandscape}
-            className="voxel-btn px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+            {...tapButtonHandlers(requestLandscape)}
+            className="voxel-btn pointer-events-auto touch-none select-none px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold cursor-pointer"
           >
             Rotate
           </button>
           <button
             type="button"
-            onClick={() => setHideRotateHint(true)}
+            {...tapButtonHandlers(() => setHideRotateHint(true))}
             aria-label="Dismiss rotate tip"
-            className="p-0.5 text-slate-300 hover:text-white cursor-pointer"
+            className="pointer-events-auto touch-none select-none p-0.5 text-slate-300 hover:text-white cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -296,7 +369,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       {hud.phase === 'playing' && hud.banner && (
         <div
           key={hud.banner.id}
-          className="fixed top-20 left-1/2 animate-banner-slide px-5 py-2 rounded-xl text-center hud-panel whitespace-nowrap"
+          className="fixed top-20 left-1/2 z-10 pointer-events-none animate-banner-slide px-5 py-2 rounded-xl text-center hud-panel whitespace-nowrap"
           style={{ borderColor: hud.banner.color }}
         >
           <span
@@ -321,16 +394,14 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         return (
           <div
             data-crosshair-target={tKind ?? 'none'}
-            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none flex flex-col items-center"
+            className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10 pointer-events-none flex flex-col items-center"
           >
             <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
-              {/* Outer crisp reticle lines */}
               <rect x="13" y={4 - gap} width="2.2" height="6.5" rx="0.6" fill={retColor} stroke="rgba(15,23,42,0.85)" strokeWidth="0.9" />
               <rect x="13" y={17.5 + gap} width="2.2" height="6.5" rx="0.6" fill={retColor} stroke="rgba(15,23,42,0.85)" strokeWidth="0.9" />
               <rect x={4 - gap} y="13" width="6.5" height="2.2" rx="0.6" fill={retColor} stroke="rgba(15,23,42,0.85)" strokeWidth="0.9" />
               <rect x={17.5 + gap} y="13" width="6.5" height="2.2" rx="0.6" fill={retColor} stroke="rgba(15,23,42,0.85)" strokeWidth="0.9" />
               <circle cx="14.1" cy="14.1" r="1.15" fill={retColor} />
-              {/* Diagonal hit marker X flash */}
               {hud.hitMarker && (
                 <g stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round">
                   <line x1="6" y1="6" x2="10.5" y2="10.5" />
@@ -364,7 +435,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {/* Respawn countdown overlay */}
       {hud.phase === 'playing' && !hud.alive && hud.respawnTimer > 0 && (
-        <div className="fixed inset-0 flex items-center justify-center bg-slate-950/45">
+        <div className="fixed inset-0 z-30 pointer-events-none flex items-center justify-center bg-slate-950/45">
           <div className="hud-panel rounded-2xl px-8 py-6 text-center">
             <div className="font-display text-3xl font-bold text-rose-400">You Died</div>
             <div className="font-mono-num text-lg text-white mt-2">
@@ -374,67 +445,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Bottom-Center: Health Bar + 8-Slot Hotbar */}
+      {/* Bottom-Center: 8-Slot Hotbar (clears joystick & action cluster in both portrait & landscape) */}
       {hud.phase === 'playing' && !hud.shopOpen && (
-        <div className="fixed bottom-3 [@media(max-height:520px)]:bottom-2 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 [@media(max-height:520px)]:gap-1 pointer-events-auto">
-          {/* HP Bar + Absorption + Context hint */}
-          <div className="flex items-center gap-3 w-full max-w-[460px] [@media(max-height:520px)]:max-w-[330px] px-1">
-            <div className="flex-1 h-4 [@media(max-height:520px)]:h-3.5 rounded-lg bg-slate-950/85 border-2 border-white/20 overflow-hidden relative shadow-md">
-              <div
-                className="h-full transition-all duration-150"
-                style={{
-                  width: `${hpPct}%`,
-                  background: hud.hp <= 6 ? '#ef4444' : '#22c55e',
-                }}
-              />
-              {absPct > 0 && (
-                <div
-                  className="h-full absolute top-0 left-0 bg-amber-300/70"
-                  style={{ width: `${Math.min(100, absPct)}%` }}
-                />
-              )}
-              <span className="absolute inset-0 flex items-center justify-center font-mono-num text-[11px] [@media(max-height:520px)]:text-[10px] font-bold text-white hud-text-shadow">
-                {Math.ceil(hud.hp)} / {hud.maxHp} HP
-                {hud.absorptionHp > 0 ? ` (+${Math.ceil(hud.absorptionHp)})` : ''}
-              </span>
-            </div>
-            <div className="text-[11px] [@media(max-height:520px)]:hidden [@media(max-width:640px)]:hidden font-mono-num font-bold text-white/90 hud-text-shadow whitespace-nowrap">
-              {hud.nearNpc === 'shop'
-                ? '[E/B] Shop'
-                : hud.nearNpc === 'upgrade'
-                  ? '[F] Upgrades'
-                  : hud.sneaking
-                    ? 'SNEAK'
-                    : hud.pointerLocked
-                      ? 'Aim Locked · [Esc]'
-                      : '[B] Shop · [Q/J/L] Turn'}
-            </div>
-          </div>
-
-          {/* 8-Slot Blockman GO Hotbar */}
-          <div className="hud-panel rounded-2xl p-1.5 [@media(max-height:520px)]:p-1 [@media(max-width:480px)]:p-1 flex items-center gap-1">
+        <div
+          data-testid="hotbar-container"
+          className="fixed bottom-2.5 [@media(max-height:520px)]:bottom-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none flex flex-col items-center gap-1"
+        >
+          <div className="hud-panel rounded-2xl p-1.5 [@media(max-height:520px)]:p-1 [@media(max-width:480px)]:p-1 flex items-center gap-1 pointer-events-none">
             {hotbarSlots.map((slot) => (
               <button
                 key={slot.slot}
                 type="button"
                 tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  onSelectSlot(slot.slot);
-                }}
+                {...tapButtonHandlers(() => onSelectSlot(slot.slot), `slot-${slot.slot}`)}
                 aria-label={`Slot ${slot.slot}: ${slot.label}`}
-                className={`relative w-11 h-11 sm:w-12 sm:h-12 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl [@media(max-height:520px)]:rounded-lg [@media(max-width:480px)]:rounded-lg flex flex-col items-center justify-center border-2 transition-colors cursor-pointer ${
+                className={`relative pointer-events-auto touch-none select-none w-10 h-10 sm:w-11 sm:h-11 [@media(max-height:520px)]:w-9 [@media(max-height:520px)]:h-9 [@media(max-width:480px)]:w-9 [@media(max-width:480px)]:h-9 rounded-xl [@media(max-height:520px)]:rounded-lg [@media(max-width:480px)]:rounded-lg flex flex-col items-center justify-center border-2 transition-colors cursor-pointer ${
                   slot.active
                     ? 'bg-amber-400/25 border-amber-300'
                     : 'bg-black/30 border-white/10 hover:border-white/25'
-                } ${slot.dimmed ? 'opacity-45' : ''}`}
+                } ${pressedBtn === `slot-${slot.slot}` ? 'scale-90 brightness-125' : ''} ${slot.dimmed ? 'opacity-45' : ''}`}
               >
-                <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-white/75 leading-none">
+                <span className="absolute top-0.5 left-1 text-[8px] font-mono-num text-white/75 leading-none">
                   {slot.slot}
                 </span>
-                <ItemIcon name={slot.icon} teamHex={TEAM_CONFIGS[PLAYER_TEAM].hex} className="w-6 h-6 [@media(max-height:520px)]:w-5 [@media(max-height:520px)]:h-5 [@media(max-width:480px)]:w-5 [@media(max-width:480px)]:h-5" />
+                <ItemIcon name={slot.icon} teamHex={TEAM_CONFIGS[PLAYER_TEAM].hex} className="w-5 h-5" />
                 {slot.count !== null && slot.count > 0 && (
-                  <span className="absolute bottom-0.5 right-1 font-mono-num text-[10px] font-bold text-white hud-text-shadow leading-none">
+                  <span className="absolute bottom-0.5 right-1 font-mono-num text-[9px] font-bold text-white hud-text-shadow leading-none">
                     {slot.count}
                   </span>
                 )}
@@ -444,106 +480,158 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {/* Touch & Compact Horizontal Controls (auto-shown on touch, narrow, or short landscape screens) */}
+      {/* Mobile Touch Controls: Bottom-Left Virtual Joystick + Bottom-Right Ergonomic Action Cluster */}
       {hud.phase === 'playing' && !hud.shopOpen && (
         <div
           data-testid="touch-controls"
-          className="touch-controls-layer fixed bottom-3 [@media(max-width:640px)]:bottom-28 inset-x-3 items-end justify-between pointer-events-none"
+          className="touch-controls-layer fixed bottom-3 [@media(max-height:520px)]:bottom-2 [@media(max-width:640px)]:bottom-[68px] inset-x-3 [@media(max-height:520px)]:inset-x-3 z-20 items-end justify-between pointer-events-none"
         >
-          {/* Left: D-Pad Movement */}
-          <div className="grid grid-cols-3 gap-1 pointer-events-auto touch-none">
-            <div />
-            <button
-              type="button"
-              aria-label="Move Forward"
-              {...holdKeyHandlers('KeyW')}
-              className="w-11 h-11 [@media(max-height:520px)]:w-10 [@media(max-height:520px)]:h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-white text-xs font-bold touch-none"
-            >
-              W
-            </button>
-            <div />
-            <button
-              type="button"
-              aria-label="Strafe Left"
-              {...holdKeyHandlers('KeyA')}
-              className="w-11 h-11 [@media(max-height:520px)]:w-10 [@media(max-height:520px)]:h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-white text-xs font-bold touch-none"
-            >
-              A
-            </button>
-            <button
-              type="button"
-              aria-label="Move Back"
-              {...holdKeyHandlers('KeyS')}
-              className="w-11 h-11 [@media(max-height:520px)]:w-10 [@media(max-height:520px)]:h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-white text-xs font-bold touch-none"
-            >
-              S
-            </button>
-            <button
-              type="button"
-              aria-label="Strafe Right"
-              {...holdKeyHandlers('KeyD')}
-              className="w-11 h-11 [@media(max-height:520px)]:w-10 [@media(max-height:520px)]:h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-white text-xs font-bold touch-none"
-            >
-              D
-            </button>
+          {/* Bottom-Left: 130px Virtual Joystick (56px knob, gold border) */}
+          <div className="pointer-events-none pb-1">
+            <VirtualJoystick onVirtualKey={onVirtualKey} />
           </div>
 
-          {/* Right: Drag-to-aim tip + Turn Buttons + Action Buttons */}
-          <div className="flex flex-col items-end gap-1.5 pointer-events-auto touch-none">
-            <div className="text-[10px] font-bold tracking-wide text-white/90 px-2 py-0.5 rounded-full bg-slate-950/65 pointer-events-none">
-              Drag screen to aim
-            </div>
-            <div className="flex items-center gap-1.5">
+          {/* Bottom-Right: Ergonomic Action Cluster (160x220px, zero overlaps) */}
+          <div
+            data-testid="action-cluster"
+            className="relative w-[160px] h-[220px] shrink-0 pointer-events-none"
+          >
+            {/* CAM (56px circle) — top-right of the cluster */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="cam-btn"
+              data-pressed={pressedBtn === 'cam' ? 'true' : 'false'}
+              aria-label="Toggle Camera Lock"
+              aria-pressed={hud.pointerLocked}
+              {...tapButtonHandlers(() => onTogglePointerLock?.(), 'cam')}
+              className={`absolute right-[12px] bottom-[164px] w-[56px] h-[56px] rounded-full pointer-events-auto touch-none select-none flex flex-col items-center justify-center gap-0.5 border-2 cursor-pointer transition-transform ${
+                hud.pointerLocked || pressedBtn === 'cam'
+                  ? 'bg-sky-400 text-slate-950 border-sky-100 scale-92 shadow-[0_0_18px_rgba(56,189,248,0.65)]'
+                  : 'bg-slate-950/75 text-sky-200 border-sky-400/75 shadow-[0_6px_16px_rgba(2,6,23,0.55)]'
+              }`}
+            >
+              <Camera className="w-4 h-4 leading-none" strokeWidth={2.4} />
+              <span className="text-[9px] font-display font-bold leading-none tracking-wide">CAM</span>
+            </button>
+
+            {/* CROUCH toggle (60px circle) — above Jump, highlighted when active */}
+            {onToggleCrouch && (
               <button
                 type="button"
-                aria-label="Turn Left"
-                {...holdKeyHandlers('KeyJ')}
-                className="w-10 h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-sky-200 flex items-center justify-center touch-none"
+                tabIndex={-1}
+                data-testid="crouch-toggle-btn"
+                data-pressed={pressedBtn === 'crouch' ? 'true' : 'false'}
+                aria-label="Toggle Crouch"
+                aria-pressed={hud.sneaking}
+                {...tapButtonHandlers(onToggleCrouch, 'crouch')}
+                className={`absolute right-[10px] bottom-[92px] w-[60px] h-[60px] rounded-full pointer-events-auto touch-none select-none flex flex-col items-center justify-center gap-0.5 border-2 cursor-pointer transition-transform ${
+                  hud.sneaking
+                    ? 'bg-amber-400 text-slate-950 border-amber-100 ring-2 ring-amber-300/70 shadow-[0_0_20px_rgba(251,191,36,0.6)]'
+                    : 'bg-slate-950/75 text-slate-100 border-white/40 shadow-[0_6px_16px_rgba(2,6,23,0.55)]'
+                } ${pressedBtn === 'crouch' ? 'scale-92 brightness-110' : ''}`}
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronDown className="w-4 h-4 leading-none" strokeWidth={3} />
+                <span className="text-[9px] font-display font-bold leading-none tracking-wide">
+                  {hud.sneaking ? 'ON' : 'CROUCH'}
+                </span>
               </button>
-              <button
-                type="button"
-                aria-label="Turn Right"
-                {...holdKeyHandlers('KeyL')}
-                className="w-10 h-10 rounded-lg bg-slate-900/75 active:bg-slate-700/90 border border-white/25 text-sky-200 flex items-center justify-center touch-none"
+            )}
+
+            {/* PLACE BLOCK (68px circle) — above/left, showing remaining block count */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="place-block-btn"
+              data-pressed={pressedBtn === 'place' ? 'true' : 'false'}
+              aria-label={`Place Block (${totalBlocks} left)`}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                try {
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                } catch {
+                  // ignore synthetic/released pointer capture errors
+                }
+                setPressedBtn('place');
+                if (onPlaceHold) onPlaceHold(true);
+                else onSecondary();
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setPressedBtn((curr) => (curr === 'place' ? null : curr));
+                onPlaceHold?.(false);
+              }}
+              onPointerCancel={(e) => {
+                e.stopPropagation();
+                setPressedBtn((curr) => (curr === 'place' ? null : curr));
+                onPlaceHold?.(false);
+              }}
+              onPointerLeave={(e) => {
+                if (e.buttons === 0) {
+                  setPressedBtn((curr) => (curr === 'place' ? null : curr));
+                  onPlaceHold?.(false);
+                }
+              }}
+              onTouchStart={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.detail === 0) onSecondary();
+              }}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`absolute right-[88px] bottom-[86px] w-[68px] h-[68px] rounded-full pointer-events-auto touch-none select-none flex flex-col items-center justify-center gap-0.5 border-2 cursor-pointer transition-transform ${
+                pressedBtn === 'place'
+                  ? 'bg-blue-400 text-slate-950 border-blue-100 scale-92 shadow-[0_0_20px_rgba(96,165,250,0.75)]'
+                  : totalBlocks > 0
+                    ? 'bg-blue-600/85 text-white border-sky-200/85 shadow-[0_6px_18px_rgba(2,6,23,0.6)]'
+                    : 'bg-slate-900/70 text-slate-300 border-white/25 opacity-65'
+              }`}
+            >
+              <Box className="w-5 h-5 leading-none" strokeWidth={2.4} />
+              <span className="text-[9px] font-display font-bold leading-none tracking-wide">PLACE</span>
+              <span
+                data-testid="place-block-count"
+                className="absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1 rounded-full bg-slate-950 border border-amber-300 font-mono-num text-[10px] font-bold text-amber-200 flex items-center justify-center leading-none pointer-events-none"
               >
-                <ChevronRight className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  onPrimary();
-                }}
-                onContextMenu={(e) => e.preventDefault()}
-                className="px-3.5 py-2.5 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-2 rounded-lg bg-rose-500/90 active:bg-rose-400 border border-white/25 text-white text-xs font-bold touch-none"
-              >
-                Hit
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  e.preventDefault();
-                  onSecondary();
-                }}
-                onContextMenu={(e) => e.preventDefault()}
-                className="px-3.5 py-2.5 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-2 rounded-lg bg-blue-500/90 active:bg-blue-400 border border-white/25 text-white text-xs font-bold touch-none"
-              >
-                Place
-              </button>
-              <button
-                type="button"
-                {...holdKeyHandlers('Space')}
-                className="px-3.5 py-2.5 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-2 rounded-lg bg-amber-400/90 active:bg-amber-300 border border-white/25 text-slate-950 text-xs font-bold touch-none"
-              >
-                Jump
-              </button>
-            </div>
+                {totalBlocks}
+              </span>
+            </button>
+
+            {/* ATTACK (68px circle) — left of Jump */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="attack-btn"
+              data-pressed={pressedBtn === 'attack' ? 'true' : 'false'}
+              aria-label="Attack"
+              {...tapButtonHandlers(onPrimary, 'attack')}
+              className={`absolute right-[92px] bottom-[6px] w-[68px] h-[68px] rounded-full pointer-events-auto touch-none select-none flex flex-col items-center justify-center gap-0.5 border-2 cursor-pointer transition-transform ${
+                pressedBtn === 'attack'
+                  ? 'bg-rose-400 text-slate-950 border-rose-100 scale-92 shadow-[0_0_22px_rgba(251,113,133,0.75)]'
+                  : 'bg-rose-600/85 text-white border-rose-200/85 shadow-[0_6px_18px_rgba(2,6,23,0.6)]'
+              }`}
+            >
+              <Swords className="w-5 h-5 leading-none" strokeWidth={2.4} />
+              <span className="text-[10px] font-display font-bold leading-none tracking-wide">HIT</span>
+            </button>
+
+            {/* JUMP (80px circle) — large bottom-right corner anchor */}
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="jump-btn"
+              data-pressed={pressedBtn === 'jump' ? 'true' : 'false'}
+              aria-label="Jump"
+              {...holdKeyHandlers('Space', 'jump')}
+              className={`absolute right-0 bottom-0 w-[80px] h-[80px] rounded-full pointer-events-auto touch-none select-none flex flex-col items-center justify-center gap-0.5 border-[3px] cursor-pointer transition-transform ${
+                pressedBtn === 'jump'
+                  ? 'bg-amber-300 text-slate-950 border-white scale-92 shadow-[0_0_26px_rgba(251,191,36,0.8)]'
+                  : 'bg-amber-400/90 text-slate-950 border-amber-100 shadow-[0_8px_22px_rgba(2,6,23,0.65)]'
+              }`}
+            >
+              <ArrowUp className="w-7 h-7 leading-none" strokeWidth={3} />
+              <span className="text-[11px] font-display font-bold leading-none tracking-wide">JUMP</span>
+            </button>
           </div>
         </div>
       )}

@@ -95,6 +95,8 @@ export default function App() {
   const handleVirtualKey = (code: string, down: boolean) => engineRef.current?.setVirtualKey(code, down);
   const handlePrimary = () => engineRef.current?.triggerPrimaryAction();
   const handleSecondary = () => engineRef.current?.triggerSecondaryAction();
+  const handleToggleCrouch = () => engineRef.current?.toggleCrouch();
+  const handlePlaceHold = (down: boolean) => engineRef.current?.setPlaceHeld(down);
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-sky-500">
@@ -102,7 +104,7 @@ export default function App() {
       <div
         ref={mountRef}
         data-testid="game-canvas-container"
-        className="fixed inset-0 w-full h-full"
+        className="fixed inset-0 z-0 w-full h-full"
       />
 
       {hud && hud.phase === 'title' && (
@@ -133,6 +135,8 @@ export default function App() {
           onVirtualKey={handleVirtualKey}
           onPrimary={handlePrimary}
           onSecondary={handleSecondary}
+          onToggleCrouch={handleToggleCrouch}
+          onPlaceHold={handlePlaceHold}
         />
       )}
     </main>
