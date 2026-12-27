@@ -1,0 +1,6 @@
+{
+  "name": "SkyBed Wars",
+  "description": "A 3D voxel Bed Wars sky-island arena game with 4 teams, resource generators, block building, item shop, team upgrades, and AI bots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
