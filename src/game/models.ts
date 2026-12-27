@@ -36,21 +36,46 @@ export const BLOCK_SIMPLE_COLORS: Record<BlockType, number> = {
   bed_green: 0x2ac662,
 };
 
-function makeWorldTiledBoxGeometry(sx: number, sy: number, sz: number, cx: number, cy: number, cz: number): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(sx, sy, sz);
+function makeColoredWorldBoxGeometry(
+  sx: number,
+  sy: number,
+  sz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+  colorHex: number,
+  shadeMult = 1.0,
+): THREE.BufferGeometry {
+  const raw = new THREE.BoxGeometry(sx, sy, sz);
+  const geo = raw.index ? raw.toNonIndexed() : raw;
+  if (raw !== geo) raw.dispose();
+
   const uv = geo.getAttribute('uv');
-  // BoxGeometry vertex layout: 6 faces * 4 vertices = 24
-  // 0..3: +X (Z x Y), 4..7: -X (Z x Y), 8..11: +Y (X x Z), 12..15: -Y (X x Z), 16..19: +Z (X x Y), 20..23: -Z (X x Y)
-  for (let i = 0; i < 8; i++) {
+  // Non-indexed BoxGeometry: 6 faces * 6 vertices = 36 vertices
+  // 0..5: +X, 6..11: -X, 12..17: +Y, 18..23: -Y, 24..29: +Z, 30..35: -Z
+  for (let i = 0; i < 12; i++) {
     uv.setXY(i, uv.getX(i) * sz, uv.getY(i) * sy);
   }
-  for (let i = 8; i < 16; i++) {
+  for (let i = 12; i < 24; i++) {
     uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sz);
   }
-  for (let i = 16; i < 24; i++) {
+  for (let i = 24; i < 36; i++) {
     uv.setXY(i, uv.getX(i) * sx, uv.getY(i) * sy);
   }
   uv.needsUpdate = true;
+
+  const pos = geo.getAttribute('position');
+  const colors = new Float32Array(pos.count * 3);
+  _c.setHex(colorHex);
+  for (let v = 0; v < pos.count; v++) {
+    // Face-directional ambient shading (+Y bright, -Y dark, sides balanced)
+    const faceMult = v >= 12 && v < 18 ? 1.05 : v >= 18 && v < 24 ? 0.68 : v < 12 ? 0.92 : 0.96;
+    const m = shadeMult * faceMult;
+    colors[v * 3] = Math.min(1, _c.r * m);
+    colors[v * 3 + 1] = Math.min(1, _c.g * m);
+    colors[v * 3 + 2] = Math.min(1, _c.b * m);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.translate(cx, cy, cz);
   return geo;
 }
@@ -71,36 +96,38 @@ function makeTopSlabGeometry(sx: number, sy: number, sz: number, cx: number, cy:
 }
 
 /**
- * Builds each island from a few merged stepped slab meshes (top tiled slab + merged dirt/stone/deepslate steps + structures)
- * with 16x16 NearestFilter CanvasTextures and MeshLambertMaterial.
+ * Builds each island from just 2 draw calls (1 cached tiled top slab + 1 merged BufferGeometry of all stepped undersides,
+ * temple pavilion, stairs, generator shrines, ruined arches, parapets, bunkers, shop stalls, forge pits & watchtowers),
+ * plus 1 global merged beacon/lantern Mesh across the whole arena.
  */
 export function buildArenaIslandMeshes(
   colliders: IslandColliderGroup[],
   materials: MaterialBank,
-): { groups: THREE.Group[]; disposables: THREE.BufferGeometry[] } {
+): { groups: THREE.Group[]; beaconMesh: THREE.Mesh | null; disposables: THREE.BufferGeometry[] } {
   const groups: THREE.Group[] = [];
   const disposables: THREE.BufferGeometry[] = [];
+  const globalBeaconParts: THREE.BufferGeometry[] = [];
 
   for (let ii = 0; ii < colliders.length; ii++) {
     const isl = colliders[ii];
     const group = new THREE.Group();
     group.name = `island_${isl.id}`;
 
-    const groupedByType = new Map<BlockType, TerrainSlab[]>();
+    const bodyParts: THREE.BufferGeometry[] = [];
 
     for (let si = 0; si < isl.slabs.length; si++) {
       const sl = isl.slabs[si];
       const sx = sl.maxX - sl.minX;
-      const sy = sl.maxY - sl.minY;
+      const syRaw = sl.maxY - sl.minY;
       const sz = sl.maxZ - sl.minZ;
-      if (sx <= 0 || sy <= 0 || sz <= 0) continue;
+      if (sx <= 0 || syRaw <= 0 || sz <= 0) continue;
 
       if (sl.role === 'top') {
         const texKey = sl.type === 'grass' ? 'grass_top' : sl.type;
         const topMat = materials.makeTiledMaterial(texKey, sx, sz);
         const topGeo = makeTopSlabGeometry(
           sx,
-          sy,
+          syRaw,
           sz,
           (sl.minX + sl.maxX) * 0.5,
           (sl.minY + sl.maxY) * 0.5,
@@ -115,57 +142,168 @@ export function buildArenaIslandMeshes(
         continue;
       }
 
-      let arr = groupedByType.get(sl.type);
-      if (!arr) {
-        arr = [];
-        groupedByType.set(sl.type, arr);
+      const cx = (sl.minX + sl.maxX) * 0.5;
+      const cz = (sl.minZ + sl.maxZ) * 0.5;
+      const colorHex = BLOCK_SIMPLE_COLORS[sl.type] ?? 0x8490a0;
+
+      if (sl.role === 'beacon') {
+        const cy = (sl.minY + sl.maxY) * 0.5;
+        globalBeaconParts.push(makeColoredWorldBoxGeometry(sx, syRaw, sz, cx, cy, cz, colorHex, 1.05));
+        continue;
       }
-      arr.push(sl);
+
+      // Offset inlaid floor pads visually (+0.025..0.045) so they never Z-fight with top slabs
+      const isInlaidPad = sl.role === 'pad' && sl.minY === 0 && sl.maxY <= 1.05;
+      const padLift = !isInlaidPad
+        ? 0
+        : sl.type === 'gold_block'
+          ? 0.045
+          : sl.type.startsWith('wool_') || sl.type === 'planks'
+            ? 0.035
+            : 0.025;
+      const sy = syRaw + padLift;
+      const cy = (sl.minY + sl.maxY) * 0.5 + padLift * 0.5;
+      const shadeMult = sl.role === 'underside' ? 0.88 : 1.0;
+
+      bodyParts.push(makeColoredWorldBoxGeometry(sx, sy, sz, cx, cy, cz, colorHex, shadeMult));
     }
 
-    for (const [type, slabList] of groupedByType.entries()) {
-      const parts: THREE.BufferGeometry[] = [];
-      for (let i = 0; i < slabList.length; i++) {
-        const sl = slabList[i];
-        const sx = sl.maxX - sl.minX;
-        const syRaw = sl.maxY - sl.minY;
-        const sz = sl.maxZ - sl.minZ;
-        // Offset inlaid floor pads slightly (+0.025) so they never Z-fight with the top grass slab
-        const isInlaidPad = sl.role === 'pad' && sl.minY === 0 && sl.maxY === 1;
-        const sy = isInlaidPad ? syRaw + 0.03 : syRaw;
-        const cy = (sl.minY + sl.maxY) * 0.5 + (isInlaidPad ? 0.015 : 0);
-        const box = makeWorldTiledBoxGeometry(
-          sx,
-          sy,
-          sz,
-          (sl.minX + sl.maxX) * 0.5,
-          cy,
-          (sl.minZ + sl.maxZ) * 0.5,
-        );
-        parts.push(box);
-      }
-
-      const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts, false);
-      if (parts.length > 1) {
-        for (let p = 0; p < parts.length; p++) parts[p].dispose();
+    if (bodyParts.length > 0) {
+      const merged = bodyParts.length === 1 ? bodyParts[0] : mergeGeometries(bodyParts, false);
+      if (bodyParts.length > 1) {
+        for (let p = 0; p < bodyParts.length; p++) bodyParts[p].dispose();
       }
       merged.computeBoundingSphere();
       disposables.push(merged);
-
-      const rawMat = materials.blocks[type];
-      const mat = Array.isArray(rawMat) ? rawMat[2] : rawMat;
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      mesh.frustumCulled = true;
-      group.add(mesh);
+      const bodyMesh = new THREE.Mesh(merged, materials.tiledVertexMat);
+      bodyMesh.castShadow = false;
+      bodyMesh.receiveShadow = false;
+      bodyMesh.frustumCulled = true;
+      group.add(bodyMesh);
     }
 
     enableFrustumCulling(group);
     groups.push(group);
   }
 
-  return { groups, disposables };
+  let beaconMesh: THREE.Mesh | null = null;
+  if (globalBeaconParts.length > 0) {
+    const mergedBeacons =
+      globalBeaconParts.length === 1 ? globalBeaconParts[0] : mergeGeometries(globalBeaconParts, false);
+    if (globalBeaconParts.length > 1) {
+      for (let i = 0; i < globalBeaconParts.length; i++) globalBeaconParts[i].dispose();
+    }
+    mergedBeacons.computeBoundingSphere();
+    disposables.push(mergedBeacons);
+    beaconMesh = new THREE.Mesh(mergedBeacons, materials.emissiveVertexMat);
+    beaconMesh.castShadow = false;
+    beaconMesh.receiveShadow = false;
+    beaconMesh.frustumCulled = true;
+  }
+
+  return { groups, beaconMesh, disposables };
+}
+
+export interface ArenaPropAssets {
+  treeGeo: THREE.BufferGeometry;
+  rockGeo: THREE.BufferGeometry;
+  chestGeo: THREE.BufferGeometry;
+  bannerGeo: THREE.BufferGeometry;
+  mossGeo: THREE.BufferGeometry;
+  crystalGeo: THREE.BufferGeometry;
+  crystalMat: THREE.MeshBasicMaterial;
+  dispose: () => void;
+}
+
+/**
+ * Builds composite low-poly geometries for InstancedMesh prop batching (all with bottom-center pivots at y=0).
+ */
+export function buildArenaPropAssets(): ArenaPropAssets {
+  // 1. Stylized Blocky Tree (trunk + root flare + 3 stacked canopy tiers, tiled 16x16 pixel UVs)
+  const treeParts = [
+    makeColoredWorldBoxGeometry(0.68, 2.5, 0.68, 0, 1.25, 0, 0x6a482c, 0.96),
+    makeColoredWorldBoxGeometry(1.15, 0.35, 0.52, 0, 0.175, 0, 0x5c3c22, 0.95),
+    makeColoredWorldBoxGeometry(0.52, 0.35, 1.15, 0, 0.175, 0, 0x5c3c22, 0.95),
+    makeColoredWorldBoxGeometry(2.7, 1.25, 2.7, 0, 2.95, 0, 0x2f7d3a, 1.0),
+    makeColoredWorldBoxGeometry(2.1, 1.1, 2.1, 0, 4.05, 0, 0x429b4a, 1.02),
+    makeColoredWorldBoxGeometry(1.25, 0.85, 1.25, 0, 4.95, 0, 0x57b95c, 1.04),
+  ];
+  const treeGeo = mergeGeometries(treeParts, false);
+  for (const g of treeParts) g.dispose();
+  treeGeo.computeBoundingSphere();
+
+  // 2. Mossy Rock Cluster (3 faceted stone blocks + moss cap)
+  const rockParts = [
+    makeColoredWorldBoxGeometry(1.5, 0.85, 1.3, 0, 0.425, 0, 0x768292, 0.95),
+    makeColoredWorldBoxGeometry(0.85, 1.15, 0.85, 0.35, 0.575, 0.18, 0x636f80, 0.95),
+    makeColoredWorldBoxGeometry(0.95, 0.55, 0.85, -0.5, 0.275, -0.35, 0x8592a2, 0.96),
+    makeColoredWorldBoxGeometry(1.1, 0.16, 0.9, -0.05, 0.92, 0.02, 0x4c9e3f, 1.02),
+  ];
+  const rockGeo = mergeGeometries(rockParts, false);
+  for (const g of rockParts) g.dispose();
+  rockGeo.computeBoundingSphere();
+
+  // 3. Upgrade / Team Chest (oak base + iron corner straps + gold clasp)
+  const chestParts = [
+    makeColoredWorldBoxGeometry(1.12, 0.72, 0.82, 0, 0.36, 0, 0xa8763c, 1.0),
+    makeColoredWorldBoxGeometry(1.16, 0.18, 0.86, 0, 0.68, 0, 0x384254, 0.95),
+    makeColoredWorldBoxGeometry(1.06, 0.2, 0.76, 0, 0.82, 0, 0xb88446, 1.02),
+    makeColoredWorldBoxGeometry(0.24, 0.26, 0.12, 0, 0.64, 0.43, 0xf2c15a, 1.05),
+  ];
+  const chestGeo = mergeGeometries(chestParts, false);
+  for (const g of chestParts) g.dispose();
+  chestGeo.computeBoundingSphere();
+
+  // 4. Team Banner Post (wood pole + gold crossbar + neutral white banner cloth tinted via setColorAt)
+  const bannerParts = [
+    makeColoredWorldBoxGeometry(0.18, 3.6, 0.18, 0, 1.8, 0, 0x9a754c, 1.0),
+    makeColoredWorldBoxGeometry(1.15, 0.14, 0.16, 0, 3.42, 0.08, 0xf2c15a, 1.04),
+    makeColoredWorldBoxGeometry(0.28, 0.28, 0.28, 0, 3.74, 0, 0xf7cf47, 1.06),
+    makeColoredWorldBoxGeometry(0.92, 1.75, 0.12, 0, 2.48, 0.16, 0xffffff, 1.0),
+  ];
+  const bannerGeo = mergeGeometries(bannerParts, false);
+  for (const g of bannerParts) g.dispose();
+  bannerGeo.computeBoundingSphere();
+
+  // 5. Flat Moss Patch (low 2-tier turf cluster)
+  const mossParts = [
+    makeColoredWorldBoxGeometry(1.6, 0.06, 1.3, 0, 0.03, 0, 0x459438, 1.0),
+    makeColoredWorldBoxGeometry(0.9, 0.08, 0.8, 0.22, 0.04, -0.14, 0x5eb84b, 1.03),
+  ];
+  const mossGeo = mergeGeometries(mossParts, false);
+  for (const g of mossParts) g.dispose();
+  mossGeo.computeBoundingSphere();
+
+  // 6. Floating Generator Crystal + Halo Ring (white vertex-colored for per-instance emerald/cyan/gold tint)
+  const gemGeo = new THREE.OctahedronGeometry(0.72, 0);
+  const ringGeo = new THREE.TorusGeometry(1.15, 0.075, 5, 12);
+  const crystalGeo = mergeColoredParts([
+    { geo: gemGeo, color: 0xffffff, sy: 1.45 },
+    { geo: ringGeo, color: 0xe2f8ff, rx: Math.PI * 0.42 },
+  ]);
+  gemGeo.dispose();
+  ringGeo.dispose();
+
+  const crystalMat = new THREE.MeshBasicMaterial({ vertexColors: true });
+
+  return {
+    treeGeo,
+    rockGeo,
+    chestGeo,
+    bannerGeo,
+    mossGeo,
+    crystalGeo,
+    crystalMat,
+    dispose: () => {
+      treeGeo.dispose();
+      rockGeo.dispose();
+      chestGeo.dispose();
+      bannerGeo.dispose();
+      mossGeo.dispose();
+      crystalGeo.dispose();
+      crystalMat.dispose();
+    },
+  };
 }
 
 interface ColoredPart {

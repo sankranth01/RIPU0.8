@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { sfx } from './audio';
 import {
+  ArenaPropAssets,
   BLOCK_SIMPLE_COLORS,
   BotRig,
   ViewModelRig,
   applyArmorColorToBot,
   buildArenaIslandMeshes,
+  buildArenaPropAssets,
   buildBedModel,
   buildBotModel,
   buildFirstPersonViewModel,
@@ -56,7 +58,7 @@ import {
   MAX_PLACE_REACH,
   resolveBlockPlacement,
 } from './bridging';
-import { VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
+import { ArenaProp, PropKind, VoxelWorld, generateBedWarsWorld, isBedBlock, rayIntersectsAABB } from './world';
 
 const PLAYER_HALF_W = 0.3;
 const PLAYER_HEIGHT = 1.75;
@@ -167,12 +169,6 @@ interface NpcCluster {
   occluded: boolean;
 }
 
-interface ShrineCluster {
-  group: THREE.Object3D;
-  sphere: THREE.Sphere;
-  occluderIdx: number;
-  occluded: boolean;
-}
 
 const OCCLUSION_CHECK_INTERVAL = 2;
 const MAX_PIXEL_RATIO = 0.85;
@@ -248,6 +244,9 @@ export class BedWarsEngine {
   private islandGroups: THREE.Group[] = [];
   private islandBoxes: THREE.Box3[] = [];
   private islandDisposables: THREE.BufferGeometry[] = [];
+  private islandBeaconMesh: THREE.Mesh | null = null;
+  private propAssets!: ArenaPropAssets;
+  private propMeshes: THREE.InstancedMesh[] = [];
   private skyDome: THREE.Mesh;
   private placedBlocksMesh!: THREE.InstancedMesh;
   private placedCapacity = INITIAL_PLACED_CAPACITY;
@@ -258,14 +257,15 @@ export class BedWarsEngine {
   private cloudMesh!: THREE.InstancedMesh;
   private cloudMat!: THREE.MeshLambertMaterial;
   private cloudData: CloudInstanceData[] = [];
-  private shrineCrystals: THREE.Object3D[] = [];
-  private shrineBaseY: number[] = [];
-  private shrineClusters: ShrineCluster[] = [];
+  private crystalMesh!: THREE.InstancedMesh;
+  private crystalPlacements: Array<{ x: number; baseY: number; z: number; scale: number; phase: number }> = [];
   private npcGroups: NpcCluster[] = [];
   private npcLabels: THREE.Object3D[] = [];
   private renderStatsSnapshot = {
     islandMeshes: 0,
     visibleIslands: 0,
+    propBatches: 0,
+    propInstances: 0,
     placedBlocks: 0,
     frustumCulledObjects: 0,
   };
@@ -629,90 +629,63 @@ export class BedWarsEngine {
   }
 
   private buildShrineCrystals() {
-    const emMat = new THREE.MeshLambertMaterial({
-      color: 0x34d399,
-      emissive: 0x10b981,
-      emissiveIntensity: 0.9,
-      flatShading: true,
-    });
-    const emHaloMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
-    const emGeo = new THREE.OctahedronGeometry(0.95, 0);
-    const emHaloGeo = new THREE.TorusGeometry(1.6, 0.08, 6, 14);
+    this.propAssets = buildArenaPropAssets();
+    this.crystalPlacements = [];
+    const crystalColors: number[] = [];
 
-    // Main Center spire crystal
-    const emGroup = new THREE.Group();
-    const emCrystal = new THREE.Mesh(emGeo, emMat);
-    emCrystal.scale.y = 1.5;
-    const emHalo = new THREE.Mesh(emHaloGeo, emHaloMat);
-    emHalo.rotation.x = Math.PI * 0.42;
-    emGroup.add(emCrystal, emHalo);
-    emGroup.position.set(0.5, 11.4, 0.5);
-    enableFrustumCulling(emGroup);
-    this.scene.add(emGroup);
-    this.shrineCrystals.push(emGroup);
-    this.shrineBaseY.push(11.4);
-    this.shrineClusters.push({
-      group: emGroup,
-      sphere: new THREE.Sphere(new THREE.Vector3(0.5, 11.4, 0.5), 2.2),
-      occluderIdx: 0,
-      occluded: false,
-    });
+    // 1. Center temple main emerald spire crystal
+    this.crystalPlacements.push({ x: 0.5, baseY: 11.4, z: 0.5, scale: 1.28, phase: 0 });
+    crystalColors.push(0x34d399);
 
-    // 4 Emerald Generator Pylon crystals spaced around the 24x24 dais
-    const pylonGemGeo = new THREE.OctahedronGeometry(0.66, 0);
-    const pylonHaloGeo = new THREE.TorusGeometry(1.05, 0.06, 5, 12);
-    for (const eg of EMERALD_GENERATORS) {
-      const px = Math.floor(eg.x);
-      const pz = Math.floor(eg.z);
-      const sx = px === 0 ? Math.sign(pz) * 4 : px;
-      const sz = pz === 0 ? -Math.sign(px) * 4 : pz;
-      const pg = new THREE.Group();
-      const pc = new THREE.Mesh(pylonGemGeo, emMat);
-      pc.scale.y = 1.45;
-      const ph = new THREE.Mesh(pylonHaloGeo, emHaloMat);
-      ph.rotation.x = Math.PI * 0.42;
-      pg.add(pc, ph);
-      pg.position.set(sx + 0.5, 10.4, sz + 0.5);
-      enableFrustumCulling(pg);
-      this.scene.add(pg);
-      this.shrineCrystals.push(pg);
-      this.shrineBaseY.push(10.4);
-      this.shrineClusters.push({
-        group: pg,
-        sphere: new THREE.Sphere(new THREE.Vector3(sx + 0.5, 10.4, sz + 0.5), 1.6),
-        occluderIdx: 0,
-        occluded: false,
-      });
+    // 2. 4 Center generator shrine pedestal crystals (East/West = Emerald, North/South = Diamond)
+    const centerShrines: Array<[number, number, number]> = [
+      [16, -4, 0x34d399],
+      [-16, 4, 0x34d399],
+      [4, 16, 0x38bdf8],
+      [-4, -16, 0x38bdf8],
+    ];
+    for (let i = 0; i < centerShrines.length; i++) {
+      const [sx, sz, col] = centerShrines[i];
+      this.crystalPlacements.push({ x: sx + 0.5, baseY: 6.9, z: sz + 0.5, scale: 0.9, phase: 1.1 + i * 0.9 });
+      crystalColors.push(col);
     }
 
-    const diaMat = new THREE.MeshLambertMaterial({
-      color: 0x67e8f9,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.9,
-      flatShading: true,
-    });
-    const diaGemGeo = new THREE.OctahedronGeometry(0.7, 0);
-    const diaRingGeo = new THREE.TorusGeometry(1.05, 0.06, 5, 12);
-    const diaRingMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-    for (const d of DIAMOND_ISLANDS) {
-      const dg = new THREE.Group();
-      const c = new THREE.Mesh(diaGemGeo, diaMat);
-      c.scale.y = 1.4;
-      const ring = new THREE.Mesh(diaRingGeo, diaRingMat);
-      ring.rotation.x = Math.PI * 0.4;
-      dg.add(c, ring);
-      dg.position.set(d.x + 0.5, 6.4, d.z + 0.5);
-      enableFrustumCulling(dg);
-      this.scene.add(dg);
-      this.shrineCrystals.push(dg);
-      this.shrineBaseY.push(6.4);
-      this.shrineClusters.push({
-        group: dg,
-        sphere: new THREE.Sphere(new THREE.Vector3(d.x + 0.5, 6.4, d.z + 0.5), 1.6),
-        occluderIdx: -1,
-        occluded: false,
-      });
+    // 3. 4 Diamond Island crystals
+    for (let i = 0; i < DIAMOND_ISLANDS.length; i++) {
+      const d = DIAMOND_ISLANDS[i];
+      this.crystalPlacements.push({ x: d.x + 0.5, baseY: 6.2, z: d.z + 0.5, scale: 0.96, phase: 2.3 + i * 0.8 });
+      crystalColors.push(0x38bdf8);
     }
+
+    // 4. 4 Base Forge Generator Pit crystals (warm Old-Money gold)
+    for (let i = 0; i < TEAM_ORDER.length; i++) {
+      const cfg = TEAM_CONFIGS[TEAM_ORDER[i]];
+      const fgx = Math.floor(cfg.forgePos.x);
+      const fgz = Math.floor(cfg.forgePos.z);
+      this.crystalPlacements.push({ x: fgx + 0.5, baseY: 2.85, z: fgz + 0.5, scale: 0.65, phase: 0.6 + i * 1.3 });
+      crystalColors.push(0xfacc15);
+    }
+
+    // Single InstancedMesh draw call for all 13 floating crystals across the arena
+    const count = this.crystalPlacements.length;
+    this.crystalMesh = new THREE.InstancedMesh(this.propAssets.crystalGeo, this.propAssets.crystalMat, count);
+    this.crystalMesh.frustumCulled = false;
+    this.crystalMesh.castShadow = false;
+    this.crystalMesh.receiveShadow = false;
+    for (let i = 0; i < count; i++) {
+      const cp = this.crystalPlacements[i];
+      _vec3.set(cp.x, cp.baseY, cp.z);
+      _euler.set(0, cp.phase, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(cp.scale, cp.scale, cp.scale);
+      _mat4.compose(_vec3, _quat, _scale);
+      this.crystalMesh.setMatrixAt(i, _mat4);
+      _color.setHex(crystalColors[i]);
+      this.crystalMesh.setColorAt(i, _color);
+    }
+    this.crystalMesh.instanceMatrix.needsUpdate = true;
+    if (this.crystalMesh.instanceColor) this.crystalMesh.instanceColor.needsUpdate = true;
+    this.scene.add(this.crystalMesh);
 
     for (const tid of TEAM_ORDER) {
       const cfg = TEAM_CONFIGS[tid];
@@ -932,12 +905,21 @@ export class BedWarsEngine {
     for (let i = 0; i < this.islandGroups.length; i++) {
       this.scene.remove(this.islandGroups[i]);
     }
+    if (this.islandBeaconMesh) {
+      this.scene.remove(this.islandBeaconMesh);
+      this.islandBeaconMesh = null;
+    }
+    for (let i = 0; i < this.propMeshes.length; i++) {
+      this.scene.remove(this.propMeshes[i]);
+      this.propMeshes[i].dispose();
+    }
     for (let i = 0; i < this.islandDisposables.length; i++) {
       this.islandDisposables[i].dispose();
     }
     this.islandGroups = [];
     this.islandBoxes = [];
     this.islandDisposables = [];
+    this.propMeshes = [];
   }
 
   private ensureIslandsBuilt() {
@@ -959,7 +941,71 @@ export class BedWarsEngine {
       );
       meshCount += grp.children.length;
     }
+    if (built.beaconMesh) {
+      this.islandBeaconMesh = built.beaconMesh;
+      this.scene.add(built.beaconMesh);
+      meshCount += 1;
+    }
+
+    // Batch all repeated static arena props into 5 InstancedMesh draw calls (tree, rock, chest, banner, moss)
+    const buckets: Record<PropKind, ArenaProp[]> = {
+      tree: [],
+      rock: [],
+      chest: [],
+      banner: [],
+      moss: [],
+    };
+    for (let i = 0; i < this.world.arenaProps.length; i++) {
+      const p = this.world.arenaProps[i];
+      buckets[p.kind].push(p);
+    }
+
+    const propConfigs: Array<{ kind: PropKind; geo: THREE.BufferGeometry; tintMode: 'none' | 'natural' | 'team' }> = [
+      { kind: 'tree', geo: this.propAssets.treeGeo, tintMode: 'natural' },
+      { kind: 'rock', geo: this.propAssets.rockGeo, tintMode: 'natural' },
+      { kind: 'chest', geo: this.propAssets.chestGeo, tintMode: 'none' },
+      { kind: 'banner', geo: this.propAssets.bannerGeo, tintMode: 'team' },
+      { kind: 'moss', geo: this.propAssets.mossGeo, tintMode: 'none' },
+    ];
+
+    let totalProps = 0;
+    for (let ci = 0; ci < propConfigs.length; ci++) {
+      const cfg = propConfigs[ci];
+      const list = buckets[cfg.kind];
+      if (list.length === 0) continue;
+      const im = new THREE.InstancedMesh(cfg.geo, this.materials.tiledVertexMat, list.length);
+      im.frustumCulled = true;
+      im.castShadow = false;
+      im.receiveShadow = false;
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        _vec3.set(p.x, p.y, p.z);
+        _euler.set(0, p.rotY, 0);
+        _quat.setFromEuler(_euler);
+        _scale.set(p.scale, p.scale, p.scale);
+        _mat4.compose(_vec3, _quat, _scale);
+        im.setMatrixAt(i, _mat4);
+
+        if (cfg.tintMode === 'team') {
+          _color.setHex(p.colorHex ?? 0x3b82f6);
+          im.setColorAt(i, _color);
+        } else if (cfg.tintMode === 'natural') {
+          const v = 0.9 + ((i * 37) % 10) * 0.01;
+          _color.setRGB(v, Math.min(1, v + 0.03), v);
+          im.setColorAt(i, _color);
+        }
+      }
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      this.scene.add(im);
+      this.propMeshes.push(im);
+      totalProps += list.length;
+    }
+
     this.renderStatsSnapshot.islandMeshes = meshCount;
+    this.renderStatsSnapshot.propBatches = this.propMeshes.length;
+    this.renderStatsSnapshot.propInstances = totalProps;
   }
 
   private rebuildVoxelMeshes() {
@@ -3038,22 +3084,7 @@ export class BedWarsEngine {
       else frustumCulled++;
     }
 
-    // 2. Shrine & pylon crystals (frustum + fog-range cull + occlusion)
-    for (let i = 0; i < this.shrineClusters.length; i++) {
-      const sc = this.shrineClusters[i];
-      sc.sphere.center.y = sc.group.position.y;
-      if (!_frustum.intersectsSphere(sc.sphere) || sc.sphere.center.distanceToSquared(camPos) > 122500) {
-        sc.group.visible = false;
-        frustumCulled++;
-        continue;
-      }
-      if (runOcclusion) {
-        sc.occluded = this.isSphereOccluded(sc.sphere.center, sc.sphere.radius, sc.occluderIdx);
-      }
-      sc.group.visible = !sc.occluded;
-    }
-
-    // 3. NPCs (frustum + distance cull + occlusion)
+    // 2. NPCs (frustum + distance cull + occlusion)
     for (let i = 0; i < this.npcGroups.length; i++) {
       const npc = this.npcGroups[i];
       if (!_frustum.intersectsSphere(npc.sphere) || npc.sphere.center.distanceToSquared(camPos) > 40000) {
@@ -3129,11 +3160,16 @@ export class BedWarsEngine {
     }
     this.updateCloudMatrices();
 
-    for (let i = 0; i < this.shrineCrystals.length; i++) {
-      const cr = this.shrineCrystals[i];
-      cr.rotation.y = nowSec * 1.4 + i;
-      cr.position.y = this.shrineBaseY[i] + Math.sin(nowSec * 2.1 + i) * 0.28;
+    for (let i = 0; i < this.crystalPlacements.length; i++) {
+      const cp = this.crystalPlacements[i];
+      _vec3.set(cp.x, cp.baseY + Math.sin(nowSec * 2.1 + cp.phase) * 0.24, cp.z);
+      _euler.set(0, nowSec * 1.35 + cp.phase, 0);
+      _quat.setFromEuler(_euler);
+      _scale.set(cp.scale, cp.scale, cp.scale);
+      _mat4.compose(_vec3, _quat, _scale);
+      this.crystalMesh.setMatrixAt(i, _mat4);
     }
+    this.crystalMesh.instanceMatrix.needsUpdate = true;
 
     // Distance-cull NPC floating label sprites beyond 28m
     for (let i = 0; i < this.npcLabels.length; i++) {
@@ -3294,6 +3330,9 @@ export class BedWarsEngine {
     this.cleanupFns = [];
     this.exitPointerLock();
     this.disposeIslands();
+    this.scene.remove(this.crystalMesh);
+    this.crystalMesh.dispose();
+    this.propAssets.dispose();
     this.placedBlocksMesh.dispose();
     for (const m of Object.values(this.pickupMeshes)) m.dispose();
     this.cloudMesh.dispose();

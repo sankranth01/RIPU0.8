@@ -91,6 +91,8 @@ export interface MaterialBank {
   blocks: Record<BlockType, THREE.MeshLambertMaterial | THREE.MeshLambertMaterial[]>;
   textures: Record<string, THREE.CanvasTexture>;
   placedBlockMat: THREE.MeshLambertMaterial;
+  tiledVertexMat: THREE.MeshLambertMaterial;
+  emissiveVertexMat: THREE.MeshBasicMaterial;
   contactShadowTex: THREE.CanvasTexture;
   makeTiledMaterial: (texKey: string, repeatX: number, repeatY: number) => THREE.MeshLambertMaterial;
   dispose: () => void;
@@ -390,8 +392,16 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
   };
 
   const placedBlockMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex }));
+  const tiledVertexMat = trackMat(new THREE.MeshLambertMaterial({ map: neutralBlockTex, vertexColors: true }));
+  const emissiveVertexMat = new THREE.MeshBasicMaterial({ map: neutralBlockTex, vertexColors: true });
+  createdMaterials.push(emissiveVertexMat);
 
+  const tiledMatCache = new Map<string, THREE.MeshLambertMaterial>();
   const makeTiledMaterial = (texKey: string, repeatX: number, repeatY: number): THREE.MeshLambertMaterial => {
+    const cacheKey = `${texKey}_${repeatX}_${repeatY}`;
+    const existing = tiledMatCache.get(cacheKey);
+    if (existing) return existing;
+
     const base = textures[texKey] ?? stoneTex;
     const cloned = new THREE.CanvasTexture(base.image as HTMLCanvasElement);
     cloned.magFilter = THREE.NearestFilter;
@@ -403,13 +413,17 @@ export function createMaterialBank(renderer: THREE.WebGLRenderer): MaterialBank 
     cloned.repeat.set(repeatX, repeatY);
     cloned.needsUpdate = true;
     createdTextures.push(cloned);
-    return trackMat(new THREE.MeshLambertMaterial({ map: cloned }));
+    const mat = trackMat(new THREE.MeshLambertMaterial({ map: cloned }));
+    tiledMatCache.set(cacheKey, mat);
+    return mat;
   };
 
   return {
     blocks,
     textures,
     placedBlockMat,
+    tiledVertexMat,
+    emissiveVertexMat,
     contactShadowTex,
     makeTiledMaterial,
     dispose: () => {
