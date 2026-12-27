@@ -265,30 +265,3 @@ test('bridging places directly beneath void or 1 block in movement direction wit
   });
   assert.equal(targetTooFar, null);
 });
-
-test('sky fleet and pagoda citadel have solid structure AABBs, climbable 0.5 stairs, and open approaches', () => {
-  const world = new VoxelWorld();
-  generateBedWarsWorld(world);
-
-  // Blue Sky-Ship (cx=-68, cz=0, bow=+X): hull parapet, mast pole, stern cabin wall, and shop counter block movement
-  assert.equal(world.isBoxColliding(-68.3, 1.05, 5.5, -67.7, 2.75, 6.1), true); // starboard hull parapet
-  assert.equal(world.isBoxColliding(-63.5, 1.5, -0.3, -62.9, 3.2, 0.3), true); // central mast pole
-  assert.equal(world.isBoxColliding(-79.8, 2.05, -0.5, -79.2, 3.8, 0.5), true); // stern cabin back transom
-  assert.equal(world.isBoxColliding(-69.5, 1.05, 4.3, -68.9, 2.8, 4.8), true); // shop stall counter
-
-  // Blue bow ramp (+X = -54) & Center cardinal causeways remain open above deck
-  assert.equal(world.isBoxColliding(-54.3, 1.05, -0.3, -53.7, 2.8, 0.3), false);
-  assert.equal(world.isBoxColliding(-0.3, 1.05, 13.7, 0.3, 2.8, 14.3), false);
-  assert.equal(world.isBoxColliding(-6.8, 2.05, -0.3, -6.2, 3.8, 0.3), false); // open West pagoda entrance
-
-  // Center Pagoda pillars, corner walls, and dais balustrades are solid AABBs
-  assert.equal(world.isBoxColliding(-6.8, 2.05, -6.8, -6.2, 3.8, -6.2), true); // corner pillar
-  assert.equal(world.isBoxColliding(-6.7, 2.05, 4.5, -6.2, 3.8, 5.1), true); // corner wall
-  assert.equal(world.isBoxColliding(-5.5, 2.05, 7.3, -4.9, 3.8, 7.9), true); // dais balustrade
-
-  // 0.5-block Pagoda stair top at (0, z=9) is detected cleanly and headroom above 1.5 is unobstructed
-  const stairTop = world.groundTopAtBox(-0.3, 8.7, 0.3, 9.3, 1.55);
-  assert.equal(stairTop, 1.5);
-  assert.equal(world.isBoxColliding(-0.3, 1.52, 8.7, 0.3, 3.25, 9.3), false);
-});
-

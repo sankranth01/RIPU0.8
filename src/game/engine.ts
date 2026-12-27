@@ -26,7 +26,7 @@ import {
   getPlaceableBlockType,
   resetInventoryOnDeath,
 } from './rules';
-import { BillboardKind, MaterialBank, createMaterialBank } from './textures';
+import { MaterialBank, createMaterialBank } from './textures';
 import {
   ArmorTier,
   BASE_HALF,
@@ -172,8 +172,8 @@ interface NpcCluster {
 
 
 const OCCLUSION_CHECK_INTERVAL = 2;
-const MAX_PIXEL_RATIO = 0.8;
-const MOBILE_PIXEL_RATIO = 0.8;
+const MAX_PIXEL_RATIO = 0.85;
+const MOBILE_PIXEL_RATIO = 0.85;
 const PARTICLE_POOL_SIZE = 40;
 const PARTICLE_BASE_SIZE = 0.18;
 const PICKUP_POOL_CAPACITY = 48;
@@ -248,27 +248,14 @@ export class BedWarsEngine {
   private islandBeaconMesh: THREE.Mesh | null = null;
   private landmarkAssets!: ArenaLandmarkAssets;
   private landmarksByKind: Record<LandmarkKind, ArenaLandmark[]> = {
-    pagoda: [],
-    shipMast: [],
-    pine: [],
-    crystal: [],
-    ship: [],
+    watchtower: [],
+    tree: [],
+    archway: [],
+    shrine: [],
+    base: [],
   };
-  private landmarkIsBb: Record<Exclude<LandmarkKind, 'ship'>, boolean[]> = {
-    pagoda: [],
-    shipMast: [],
-    pine: [],
-    crystal: [],
-  };
-  private shipIsBb: Record<TeamId, boolean> = {
-    red: false,
-    blue: false,
-    yellow: false,
-    green: false,
-  };
-  private landmark3dMeshes: Partial<Record<Exclude<LandmarkKind, 'ship'>, THREE.InstancedMesh>> = {};
-  private shipMastSailMesh: THREE.InstancedMesh | null = null;
-  private billboardMeshes: Partial<Record<BillboardKind, THREE.InstancedMesh>> = {};
+  private landmark3dMeshes: Partial<Record<Exclude<LandmarkKind, 'base'>, THREE.InstancedMesh>> = {};
+  private billboardMeshes: Partial<Record<LandmarkKind, THREE.InstancedMesh>> = {};
   private shadowDecalMesh: THREE.InstancedMesh | null = null;
   private shadowDecalCapacity = 0;
   private skyDome: THREE.Mesh;
@@ -288,7 +275,7 @@ export class BedWarsEngine {
   private cloudMat!: THREE.MeshLambertMaterial;
   private cloudData: CloudInstanceData[] = [];
   private crystalMesh!: THREE.InstancedMesh;
-  private crystalPlacements: Array<{ x: number; baseY: number; z: number; scale: number; phase: number; isShrine: boolean; team?: TeamId }> = [];
+  private crystalPlacements: Array<{ x: number; baseY: number; z: number; scale: number; phase: number; isShrine: boolean }> = [];
   private npcGroups: Array<NpcCluster & { team: TeamId }> = [];
   private npcLabels: THREE.Object3D[] = [];
   private renderStatsSnapshot = {
@@ -425,7 +412,6 @@ export class BedWarsEngine {
   private lastTime = 0;
   private hudEmitAccum = 0;
   private titleAngle = 0.35;
-  private visThrottleFrame = 0;
 
   private cleanupFns: Array<() => void> = [];
 
@@ -666,39 +652,36 @@ export class BedWarsEngine {
     this.crystalPlacements = [];
     const crystalColors: number[] = [];
 
-    // 1. Center Pagoda portal crystal core floating inside obsidian/gold arch
-    this.crystalPlacements.push({ x: 0.5, baseY: 7.4, z: 0.5, scale: 1.12, phase: 0, isShrine: false });
+    // 1. Center temple main emerald spire crystal (index 0, not part of shrine billboards)
+    this.crystalPlacements.push({ x: 0.5, baseY: 9.6, z: 0.5, scale: 1.2, phase: 0, isShrine: false });
     crystalColors.push(0x34d399);
 
-    // 2. 4 Center generator pad floating crystals along cardinal approaches (Emerald E/W, Diamond N/S)
-    for (let i = 0; i < EMERALD_GENERATORS.length; i++) {
-      const g = EMERALD_GENERATORS[i];
-      const isEmerald = Math.abs(g.x) > Math.abs(g.z);
-      this.crystalPlacements.push({
-        x: g.x + 0.5,
-        baseY: 2.65,
-        z: g.z + 0.5,
-        scale: 0.68,
-        phase: 1.1 + i * 0.9,
-        isShrine: false,
-      });
-      crystalColors.push(isEmerald ? 0x34d399 : 0x38bdf8);
+    // 2. 4 Center generator shrine pedestal crystals (East/West = Emerald, North/South = Diamond)
+    const centerShrines: Array<[number, number, number]> = [
+      [11, -3, 0x34d399],
+      [-11, 3, 0x34d399],
+      [3, 11, 0x38bdf8],
+      [-3, -11, 0x38bdf8],
+    ];
+    for (let i = 0; i < centerShrines.length; i++) {
+      const [sx, sz, col] = centerShrines[i];
+      this.crystalPlacements.push({ x: sx + 0.5, baseY: 5.5, z: sz + 0.5, scale: 0.85, phase: 1.1 + i * 0.9, isShrine: true });
+      crystalColors.push(col);
     }
 
-    // 3. 4 Diamond Island central beacon crystals
+    // 3. 4 Diamond Island crystals
     for (let i = 0; i < DIAMOND_ISLANDS.length; i++) {
       const d = DIAMOND_ISLANDS[i];
-      this.crystalPlacements.push({ x: d.x + 0.5, baseY: 4.35, z: d.z + 0.5, scale: 0.85, phase: 2.3 + i * 0.8, isShrine: false });
+      this.crystalPlacements.push({ x: d.x + 0.5, baseY: 5.3, z: d.z + 0.5, scale: 0.85, phase: 2.3 + i * 0.8, isShrine: true });
       crystalColors.push(0x38bdf8);
     }
 
-    // 4. 4 Sky-Ship Mast-Base Forge crystals
+    // 4. 4 Base Forge Generator Pit crystals (warm Old-Money gold)
     for (let i = 0; i < TEAM_ORDER.length; i++) {
-      const tid = TEAM_ORDER[i];
-      const cfg = TEAM_CONFIGS[tid];
+      const cfg = TEAM_CONFIGS[TEAM_ORDER[i]];
       const fgx = Math.floor(cfg.forgePos.x);
       const fgz = Math.floor(cfg.forgePos.z);
-      this.crystalPlacements.push({ x: fgx + 0.5, baseY: 2.55, z: fgz + 0.5, scale: 0.62, phase: 0.6 + i * 1.3, isShrine: false, team: tid });
+      this.crystalPlacements.push({ x: fgx + 0.5, baseY: 2.75, z: fgz + 0.5, scale: 0.62, phase: 0.6 + i * 1.3, isShrine: false });
       crystalColors.push(0xfacc15);
     }
 
@@ -953,11 +936,6 @@ export class BedWarsEngine {
         m.dispose();
       }
     }
-    if (this.shipMastSailMesh) {
-      this.scene.remove(this.shipMastSailMesh);
-      this.shipMastSailMesh.dispose();
-      this.shipMastSailMesh = null;
-    }
     for (const m of Object.values(this.billboardMeshes)) {
       if (m) {
         this.scene.remove(m);
@@ -978,9 +956,7 @@ export class BedWarsEngine {
     this.islandDisposables = [];
     this.landmark3dMeshes = {};
     this.billboardMeshes = {};
-    this.landmarksByKind = { pagoda: [], shipMast: [], pine: [], crystal: [], ship: [] };
-    this.landmarkIsBb = { pagoda: [], shipMast: [], pine: [], crystal: [] };
-    this.shipIsBb = { red: false, blue: false, yellow: false, green: false };
+    this.landmarksByKind = { watchtower: [], tree: [], archway: [], shrine: [], base: [] };
   }
 
   private ensureIslandsBuilt() {
@@ -1008,23 +984,18 @@ export class BedWarsEngine {
       meshCount += 1;
     }
 
-    // Group landmarks by kind for Near-3D (<25u) <-> 2-triangle Billboard (>30u) hysteresis <-> Culled (>130u)
-    this.landmarksByKind = { pagoda: [], shipMast: [], pine: [], crystal: [], ship: [] };
-    this.landmarkIsBb = { pagoda: [], shipMast: [], pine: [], crystal: [] };
-    this.shipIsBb = { red: false, blue: false, yellow: false, green: false };
+    // Group landmarks by kind for Near-3D (<28u) <-> 2-triangle Billboard (28-120u) <-> Culled (>130u)
+    this.landmarksByKind = { watchtower: [], tree: [], archway: [], shrine: [], base: [] };
     for (let i = 0; i < this.world.arenaLandmarks.length; i++) {
       const lm = this.world.arenaLandmarks[i];
       this.landmarksByKind[lm.kind].push(lm);
-      if (lm.kind !== 'ship') {
-        this.landmarkIsBb[lm.kind].push(false);
-      }
     }
 
-    const near3dConfigs: Array<{ kind: Exclude<LandmarkKind, 'ship'>; geo: THREE.BufferGeometry }> = [
-      { kind: 'pagoda', geo: this.landmarkAssets.pagoda3dGeo },
-      { kind: 'shipMast', geo: this.landmarkAssets.shipMastWood3dGeo },
-      { kind: 'pine', geo: this.landmarkAssets.pine3dGeo },
-      { kind: 'crystal', geo: this.landmarkAssets.crystal3dGeo },
+    const near3dConfigs: Array<{ kind: Exclude<LandmarkKind, 'base'>; geo: THREE.BufferGeometry }> = [
+      { kind: 'watchtower', geo: this.landmarkAssets.watchtower3dGeo },
+      { kind: 'tree', geo: this.landmarkAssets.tree3dGeo },
+      { kind: 'archway', geo: this.landmarkAssets.archway3dGeo },
+      { kind: 'shrine', geo: this.landmarkAssets.shrine3dGeo },
     ];
     for (let ci = 0; ci < near3dConfigs.length; ci++) {
       const { kind, geo } = near3dConfigs[ci];
@@ -1036,49 +1007,31 @@ export class BedWarsEngine {
       im.receiveShadow = false;
       im.count = 0;
       im.visible = false;
+      if (kind === 'watchtower') {
+        _color.setHex(0xffffff);
+        for (let i = 0; i < list.length; i++) im.setColorAt(i, _color);
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      }
       this.scene.add(im);
       this.landmark3dMeshes[kind] = im;
-
-      if (kind === 'shipMast') {
-        const sailIm = new THREE.InstancedMesh(
-          this.landmarkAssets.shipMastSail3dGeo,
-          this.materials.tiledVertexMat,
-          list.length,
-        );
-        sailIm.frustumCulled = false;
-        sailIm.castShadow = false;
-        sailIm.receiveShadow = false;
-        sailIm.count = 0;
-        sailIm.visible = false;
-        _color.setHex(0xffffff);
-        for (let i = 0; i < list.length; i++) sailIm.setColorAt(i, _color);
-        if (sailIm.instanceColor) sailIm.instanceColor.needsUpdate = true;
-        this.scene.add(sailIm);
-        this.shipMastSailMesh = sailIm;
-      }
     }
 
-    const bbConfigs: Array<{ kind: BillboardKind; cap: number }> = [
-      { kind: 'pagoda', cap: Math.max(1, this.landmarksByKind.pagoda.length) },
-      { kind: 'pine', cap: Math.max(1, this.landmarksByKind.pine.length) },
-      { kind: 'crystal', cap: Math.max(1, this.landmarksByKind.crystal.length) },
-      { kind: 'mast_blue', cap: 1 },
-      { kind: 'mast_red', cap: 1 },
-      { kind: 'mast_yellow', cap: 1 },
-      { kind: 'mast_green', cap: 1 },
-      { kind: 'ship_blue', cap: 1 },
-      { kind: 'ship_red', cap: 1 },
-      { kind: 'ship_yellow', cap: 1 },
-      { kind: 'ship_green', cap: 1 },
-    ];
-    for (let bi = 0; bi < bbConfigs.length; bi++) {
-      const { kind, cap } = bbConfigs[bi];
-      const im = new THREE.InstancedMesh(this.landmarkAssets.billboardGeo, this.materials.billboardMats[kind], cap);
+    const bbKinds: LandmarkKind[] = ['watchtower', 'tree', 'archway', 'shrine', 'base'];
+    for (let bi = 0; bi < bbKinds.length; bi++) {
+      const kind = bbKinds[bi];
+      const list = this.landmarksByKind[kind];
+      if (list.length === 0) continue;
+      const im = new THREE.InstancedMesh(this.landmarkAssets.billboardGeo, this.materials.billboardMats[kind], list.length);
       im.frustumCulled = false;
       im.castShadow = false;
       im.receiveShadow = false;
       im.count = 0;
       im.visible = false;
+      if (kind === 'base' || kind === 'watchtower') {
+        _color.setHex(0xffffff);
+        for (let i = 0; i < list.length; i++) im.setColorAt(i, _color);
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      }
       this.scene.add(im);
       this.billboardMeshes[kind] = im;
     }
@@ -1259,8 +1212,6 @@ export class BedWarsEngine {
     this.viewModel.root.visible = true;
     this.syncBodyState();
     this.renderer.domElement.focus();
-    this.visThrottleFrame = 0;
-    this.updateVisibility(true);
     this.emitHud();
   }
 
@@ -1572,10 +1523,7 @@ export class BedWarsEngine {
     const onPointerDown = (e: PointerEvent) => {
       if (this.phase !== 'playing' || this.shopOpen) return;
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
-        // Multi-touch safe drag-to-aim anywhere on the open screen (never steal touches from buttons/joystick)
-        if (this.dragLookActive && this.lookPointerId !== null && this.lookPointerId !== e.pointerId) {
-          return;
-        }
+        // Multi-touch safe drag-to-aim anywhere on the open screen
         this.lookPointerId = e.pointerId;
         this.lastDragX = e.clientX;
         this.lastDragY = e.clientY;
@@ -1609,13 +1557,6 @@ export class BedWarsEngine {
 
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerId === this.lookPointerId) {
-        try {
-          if (canvas.hasPointerCapture?.(e.pointerId)) {
-            canvas.releasePointerCapture(e.pointerId);
-          }
-        } catch {
-          // ignore release errors
-        }
         this.lookPointerId = null;
         this.dragLookActive = false;
       }
@@ -2278,87 +2219,42 @@ export class BedWarsEngine {
     let onGround = false;
     let hitY = false;
 
-    // X axis with <= 0.55 auto-step-up for 0.5-block stairs while keeping >= 0.85 walls solid
+    // X axis
     let clampedX = false;
     if (Math.abs(dx) > 1e-6) {
       const tryX = x + dx;
-      if (!this.world.isBoxColliding(tryX - halfW, ny + 0.02, z - halfW, tryX + halfW, ny + height, z + halfW)) {
-        if (!preventEdgeDrop || this.world.hasImmediateSupport(tryX, ny, z, 0.55)) {
+      if (!this.world.isBoxColliding(tryX - halfW, y + 0.02, z - halfW, tryX + halfW, y + height, z + halfW)) {
+        if (!preventEdgeDrop || this.world.hasImmediateSupport(tryX, y, z, 0.55)) {
           nx = tryX;
         } else {
           clampedX = true;
         }
-      } else if (dy <= 0.05) {
-        const stepTop = this.world.groundTopAtBox(tryX - halfW, z - halfW, tryX + halfW, z + halfW, ny + 0.55);
-        if (
-          stepTop !== null &&
-          stepTop > ny + 0.02 &&
-          stepTop <= ny + 0.55 &&
-          !this.world.isBoxColliding(tryX - halfW, stepTop + 0.02, z - halfW, tryX + halfW, stepTop + height, z + halfW)
-        ) {
-          if (!preventEdgeDrop || this.world.hasImmediateSupport(tryX, stepTop, z, 0.55)) {
-            nx = tryX;
-            ny = stepTop;
-            onGround = true;
-          } else {
-            clampedX = true;
-          }
-        } else {
-          clampedX = true;
-        }
-      } else {
-        clampedX = true;
       }
     }
 
-    // Z axis (uses updated nx & ny so diagonal movement and stairs cannot slip past a corner or wall)
+    // Z axis (uses updated nx so diagonal movement cannot slip past a corner)
     let clampedZ = false;
     if (Math.abs(dz) > 1e-6) {
       const tryZ = z + dz;
-      if (!this.world.isBoxColliding(nx - halfW, ny + 0.02, tryZ - halfW, nx + halfW, ny + height, tryZ + halfW)) {
-        if (!preventEdgeDrop || this.world.hasImmediateSupport(nx, ny, tryZ, 0.55)) {
+      if (!this.world.isBoxColliding(nx - halfW, y + 0.02, tryZ - halfW, nx + halfW, y + height, tryZ + halfW)) {
+        if (!preventEdgeDrop || this.world.hasImmediateSupport(nx, y, tryZ, 0.55)) {
           nz = tryZ;
         } else {
           clampedZ = true;
         }
-      } else if (dy <= 0.05) {
-        const stepTop = this.world.groundTopAtBox(nx - halfW, tryZ - halfW, nx + halfW, tryZ + halfW, ny + 0.55);
-        if (
-          stepTop !== null &&
-          stepTop > ny + 0.02 &&
-          stepTop <= ny + 0.55 &&
-          !this.world.isBoxColliding(nx - halfW, stepTop + 0.02, tryZ - halfW, nx + halfW, stepTop + height, tryZ + halfW)
-        ) {
-          if (!preventEdgeDrop || this.world.hasImmediateSupport(nx, stepTop, tryZ, 0.55)) {
-            nz = tryZ;
-            ny = stepTop;
-            onGround = true;
-          } else {
-            clampedZ = true;
-          }
-        } else {
-          clampedZ = true;
-        }
-      } else {
-        clampedZ = true;
       }
     }
 
-    // Sub-stepped Y axis sweep so falling fast never tunnels through thin floors or cabin roofs
-    const subSteps = Math.max(1, Math.ceil(Math.abs(dy) / 0.35));
-    const stepDy = dy / subSteps;
-    for (let s = 0; s < subSteps; s++) {
-      const tryY = ny + stepDy;
-      if (!this.world.isBoxColliding(nx - halfW, tryY, nz - halfW, nx + halfW, tryY + height, nz + halfW)) {
-        ny = tryY;
-      } else {
-        hitY = true;
-        if (dy < 0) {
-          onGround = true;
-          const top = this.world.groundTopAtBox(nx - halfW, nz - halfW, nx + halfW, nz + halfW, ny + 0.55);
-          if (top !== null && Math.abs(top - ny) < 0.9) ny = top;
-        }
-        break;
+    // Y axis
+    const tryY = y + dy;
+    if (!this.world.isBoxColliding(nx - halfW, tryY, nz - halfW, nx + halfW, tryY + height, nz + halfW)) {
+      ny = tryY;
+    } else {
+      hitY = true;
+      if (dy < 0) {
+        onGround = true;
+        const top = this.world.groundTopAt(nx, nz, y + 0.4);
+        if (top !== null && Math.abs(top - y) < 0.9) ny = top;
       }
     }
 
@@ -2750,10 +2646,9 @@ export class BedWarsEngine {
               const ox = BED_DEFEND_OFFSETS[o][0];
               const oz = BED_DEFEND_OFFSETS[o][1];
               const bx = Math.floor(home.bedPos.x + ox);
-              const by = Math.floor(home.bedPos.y);
               const bz = Math.floor(home.bedPos.z + oz);
-              if (this.world.canPlaceAt(bx, by, bz)) {
-                this.world.set(bx, by, bz, home.woolBlock, false, bot.team);
+              if (this.world.canPlaceAt(bx, 1, bz)) {
+                this.world.set(bx, 1, bz, home.woolBlock, false, bot.team);
                 bot.inv.wool--;
                 this.rebuildVoxelMeshes();
                 break;
@@ -2862,8 +2757,8 @@ export class BedWarsEngine {
           bot.vx = THREE.MathUtils.damp(bot.vx, dirX * speed, 10, dt);
           bot.vz = THREE.MathUtils.damp(bot.vz, dirZ * speed, 10, dt);
 
-          // Hop over 1-block obstacles above step-up height
-          if (bot.onGround && this.world.has(Math.floor(aheadX), Math.floor(bot.y + 0.65), Math.floor(aheadZ))) {
+          // Hop over 1-block walls in path
+          if (bot.onGround && this.world.has(Math.floor(aheadX), Math.floor(bot.y + 0.2), Math.floor(aheadZ))) {
             bot.vy = JUMP_VEL * 0.92;
             bot.onGround = false;
           }
@@ -3202,12 +3097,7 @@ export class BedWarsEngine {
     return false;
   }
 
-  private updateVisibility(force = false) {
-    this.visThrottleFrame++;
-    if (!force && this.visThrottleFrame % 3 !== 0) {
-      return;
-    }
-
+  private updateVisibility() {
     this.camera.updateMatrixWorld();
     _projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     _frustum.setFromProjectionMatrix(_projScreenMat);
@@ -3221,40 +3111,33 @@ export class BedWarsEngine {
     let visibleIslands = 0;
     let frustumCulled = 0;
 
-    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >120u culled)
+    // Reset team base silhouette tracking (base islands 78..120u render as 2-triangle base silhouettes; >130u culled)
     this.baseSilhouetted.red = false;
     this.baseSilhouetted.blue = false;
     this.baseSilhouetted.yellow = false;
     this.baseSilhouetted.green = false;
 
-    // 1. Merged Island Slab Groups: frustum + distance (>120u cull) + far Sky-Ship silhouette swap (70..78u hysteresis)
+    // 1. Merged Island Slab Groups: frustum + distance (>130u cull) + far base silhouette swap (78..130u)
     for (let i = 0; i < this.islandGroups.length; i++) {
       const isl = this.world.islandColliders[i];
       const dx = isl.cx - camX;
       const dz = isl.cz - camZ;
       const distSq = dx * dx + dz * dz;
       const radius = isl.kind === 'center' ? 22 : isl.kind === 'base' ? 13 : 5;
-      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 120 + radius;
+      const maxEdgeDist = isl.kind === 'diamond' ? 92 : 130 + radius;
 
       if (distSq > maxEdgeDist * maxEdgeDist) {
         this.islandGroups[i].visible = false;
-        if (isl.team) {
-          this.shipIsBb[isl.team] = true;
-          this.baseSilhouetted[isl.team] = true;
-        }
+        if (isl.team) this.baseSilhouetted[isl.team] = true;
         frustumCulled++;
         continue;
       }
 
-      if (isl.kind === 'base' && isl.team) {
-        const wasBb = this.shipIsBb[isl.team];
-        const useBb = wasBb ? distSq > 4900 : distSq > 6084; // hysteresis: >78u -> billboard, <70u -> 3D ship
-        this.shipIsBb[isl.team] = useBb;
-        this.baseSilhouetted[isl.team] = useBb;
-        if (useBb) {
-          this.islandGroups[i].visible = false;
-          continue;
-        }
+      if (isl.kind === 'base' && isl.team && distSq >= 6084) {
+        // 78..130u: hide full 3D base island & let 2-triangle base billboard represent it (if <= 120u)
+        this.islandGroups[i].visible = false;
+        this.baseSilhouetted[isl.team] = true;
+        continue;
       }
 
       const vis = _frustum.intersectsBox(this.islandBoxes[i]);
@@ -3263,21 +3146,17 @@ export class BedWarsEngine {
       else frustumCulled++;
     }
 
-    // 2. Landmark Near-3D (<25u) <-> 2-Triangle Billboard (>30u hysteresis, <=130u) <-> Culled (>130u)
+    // 2. Landmark Near-3D (<28u) <-> 2-Triangle Billboard (28-120u) <-> Culled (>130u)
     let near3dCount = 0;
     let billboardCount = 0;
     let culledLandmarkCount = 0;
 
-    // Reset team mast billboard counts before populating
-    const mastBbCounts: Record<TeamId, number> = { red: 0, blue: 0, yellow: 0, green: 0 };
-
-    const propKinds: Array<Exclude<LandmarkKind, 'ship'>> = ['pagoda', 'shipMast', 'pine', 'crystal'];
+    const propKinds: Array<Exclude<LandmarkKind, 'base'>> = ['watchtower', 'tree', 'archway', 'shrine'];
     for (let ki = 0; ki < propKinds.length; ki++) {
       const kind = propKinds[ki];
       const list = this.landmarksByKind[kind];
-      const bbState = this.landmarkIsBb[kind];
       const nearMesh = this.landmark3dMeshes[kind];
-      const bbMesh = kind === 'shipMast' ? undefined : this.billboardMeshes[kind];
+      const bbMesh = this.billboardMeshes[kind];
       let nCount = 0;
       let bCount = 0;
 
@@ -3287,19 +3166,13 @@ export class BedWarsEngine {
         const dz = camZ - lm.z;
         const distSq = dx * dx + dz * dz;
 
-        // Match Diamond island cull distance (92u) so crystals never float in the sky after their island culls
-        const isDiamondCrystal =
-          kind === 'crystal' &&
-          Math.abs(lm.x) > 34 &&
-          Math.abs(lm.x) < 52 &&
-          Math.abs(lm.z) > 34 &&
-          Math.abs(lm.z) < 52;
-        if (distSq > (isDiamondCrystal ? 8464 : 14400)) {
+        if (distSq > 16900) {
+          // Beyond 130 units: cull completely
           culledLandmarkCount++;
           continue;
         }
 
-        // Skip individual sub-landmarks on distant Sky-Ships already rendered as a single ship silhouette
+        // Skip individual sub-landmarks on distant bases that are already rendered as a single base silhouette
         if (Math.abs(lm.x) > 48 || Math.abs(lm.z) > 48) {
           let tid: TeamId;
           if (lm.x > 48) tid = 'red';
@@ -3312,11 +3185,8 @@ export class BedWarsEngine {
           }
         }
 
-        const wasBb = bbState[i];
-        const useBb = wasBb ? distSq >= 625 : distSq > 900; // hysteresis: >30u -> billboard, <25u -> 3D
-        bbState[i] = useBb;
-
-        if (!useBb) {
+        if (distSq < 784) {
+          // Near (<28 units): show detailed 3D merged mesh
           if (nearMesh) {
             _sphere.center.set(lm.x, lm.y + lm.bbH * 0.45, lm.z);
             _sphere.radius = Math.max(lm.bbW, lm.bbH) * 0.65;
@@ -3327,10 +3197,9 @@ export class BedWarsEngine {
               _scale.set(lm.scale, lm.scale, lm.scale);
               _mat4.compose(_vec3, _quat, _scale);
               nearMesh.setMatrixAt(nCount, _mat4);
-              if (kind === 'shipMast' && this.shipMastSailMesh) {
-                this.shipMastSailMesh.setMatrixAt(nCount, _mat4);
-                _color.setHex(lm.colorHex ?? 0x3b82f6);
-                this.shipMastSailMesh.setColorAt(nCount, _color);
+              if (kind === 'watchtower') {
+                _color.setHex(lm.colorHex ?? 0xfacc15);
+                nearMesh.setColorAt(nCount, _color);
               }
               nCount++;
               near3dCount++;
@@ -3338,31 +3207,24 @@ export class BedWarsEngine {
               frustumCulled++;
             }
           }
-        } else {
-          const targetBbMesh =
-            kind === 'shipMast'
-              ? this.billboardMeshes[`mast_${lm.team ?? 'blue'}` as BillboardKind]
-              : bbMesh;
-          if (targetBbMesh) {
-            const drawY = lm.y + 0.03;
-            _sphere.center.set(lm.x, drawY + lm.bbH * 0.5, lm.z);
+        } else if (distSq <= 14400) {
+          // Far (28..120 units): show 2-triangle PlaneGeometry billboard facing camera around Y
+          if (bbMesh) {
+            _sphere.center.set(lm.x, lm.y + lm.bbH * 0.5, lm.z);
             _sphere.radius = Math.max(lm.bbW, lm.bbH) * 0.6;
             if (_frustum.intersectsSphere(_sphere)) {
               const yaw = Math.atan2(dx, dz);
-              _vec3.set(lm.x, drawY, lm.z);
+              _vec3.set(lm.x, lm.y, lm.z);
               _euler.set(0, yaw, 0);
               _quat.setFromEuler(_euler);
               _scale.set(lm.bbW, lm.bbH, 1);
               _mat4.compose(_vec3, _quat, _scale);
-              if (kind === 'shipMast') {
-                const tid = lm.team ?? 'blue';
-                const idx = mastBbCounts[tid];
-                targetBbMesh.setMatrixAt(idx, _mat4);
-                mastBbCounts[tid] = idx + 1;
-              } else {
-                targetBbMesh.setMatrixAt(bCount, _mat4);
-                bCount++;
+              bbMesh.setMatrixAt(bCount, _mat4);
+              if (kind === 'watchtower') {
+                _color.setHex(0xffffff);
+                bbMesh.setColorAt(bCount, _color);
               }
+              bCount++;
               billboardCount++;
             } else {
               frustumCulled++;
@@ -3374,77 +3236,61 @@ export class BedWarsEngine {
       if (nearMesh) {
         nearMesh.count = nCount;
         nearMesh.visible = nCount > 0;
-        if (nCount > 0) nearMesh.instanceMatrix.needsUpdate = true;
-      }
-      if (kind === 'shipMast' && this.shipMastSailMesh) {
-        this.shipMastSailMesh.count = nCount;
-        this.shipMastSailMesh.visible = nCount > 0;
         if (nCount > 0) {
-          this.shipMastSailMesh.instanceMatrix.needsUpdate = true;
-          if (this.shipMastSailMesh.instanceColor) this.shipMastSailMesh.instanceColor.needsUpdate = true;
+          nearMesh.instanceMatrix.needsUpdate = true;
+          if (nearMesh.instanceColor) nearMesh.instanceColor.needsUpdate = true;
         }
       }
       if (bbMesh) {
         bbMesh.count = bCount;
         bbMesh.visible = bCount > 0;
-        if (bCount > 0) bbMesh.instanceMatrix.needsUpdate = true;
+        if (bCount > 0) {
+          bbMesh.instanceMatrix.needsUpdate = true;
+          if (bbMesh.instanceColor) bbMesh.instanceColor.needsUpdate = true;
+        }
       }
     }
 
-    for (let ti = 0; ti < TEAM_ORDER.length; ti++) {
-      const tid = TEAM_ORDER[ti];
-      const mastMesh = this.billboardMeshes[`mast_${tid}` as BillboardKind];
-      if (mastMesh) {
-        const cnt = mastBbCounts[tid];
-        mastMesh.count = cnt;
-        mastMesh.visible = cnt > 0;
-        if (cnt > 0) mastMesh.instanceMatrix.needsUpdate = true;
-      }
-    }
-
-    // Distant Sky-Ship silhouettes (2-triangle billboard when shipIsBb is active and <=120u; >120u culled)
-    const shipBbCounts: Record<TeamId, number> = { red: 0, blue: 0, yellow: 0, green: 0 };
-    const shipList = this.landmarksByKind.ship;
-    for (let i = 0; i < shipList.length; i++) {
-      const lm = shipList[i];
-      const tid = lm.team ?? 'blue';
-      const dx = camX - lm.x;
-      const dz = camZ - lm.z;
-      const distSq = dx * dx + dz * dz;
-      if (distSq > 14400) {
-        culledLandmarkCount++;
-        continue;
-      }
-      if (this.shipIsBb[tid]) {
-        const drawY = lm.y - lm.bbH * 0.30 + 0.03;
-        _sphere.center.set(lm.x, drawY + lm.bbH * 0.5, lm.z);
-        _sphere.radius = lm.bbW * 0.6;
-        if (_frustum.intersectsSphere(_sphere)) {
-          const shipMesh = this.billboardMeshes[`ship_${tid}` as BillboardKind];
-          if (shipMesh) {
+    // Distant base silhouettes (2-triangle billboard for bases 78..120u across the void; >130u culled)
+    const baseBbMesh = this.billboardMeshes.base;
+    if (baseBbMesh) {
+      const baseList = this.landmarksByKind.base;
+      let baseCount = 0;
+      for (let i = 0; i < baseList.length; i++) {
+        const lm = baseList[i];
+        const dx = camX - lm.x;
+        const dz = camZ - lm.z;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > 16900) {
+          culledLandmarkCount++;
+          continue;
+        }
+        if (distSq >= 6084 && distSq <= 14400) {
+          const drawY = lm.y - lm.bbH * 0.29 + 1.0;
+          _sphere.center.set(lm.x, drawY + lm.bbH * 0.5, lm.z);
+          _sphere.radius = lm.bbW * 0.6;
+          if (_frustum.intersectsSphere(_sphere)) {
             const yaw = Math.atan2(dx, dz);
             _vec3.set(lm.x, drawY, lm.z);
             _euler.set(0, yaw, 0);
             _quat.setFromEuler(_euler);
             _scale.set(lm.bbW, lm.bbH, 1);
             _mat4.compose(_vec3, _quat, _scale);
-            shipMesh.setMatrixAt(shipBbCounts[tid], _mat4);
-            shipBbCounts[tid]++;
+            baseBbMesh.setMatrixAt(baseCount, _mat4);
+            _color.setHex(0xffffff);
+            baseBbMesh.setColorAt(baseCount, _color);
+            baseCount++;
             billboardCount++;
+          } else {
+            frustumCulled++;
           }
-        } else {
-          frustumCulled++;
         }
       }
-    }
-    for (let ti = 0; ti < TEAM_ORDER.length; ti++) {
-      const tid = TEAM_ORDER[ti];
-      const shipMesh = this.billboardMeshes[`ship_${tid}` as BillboardKind];
-      if (shipMesh) {
-        const cnt = shipBbCounts[tid];
-        shipMesh.count = cnt;
-        shipMesh.visible = cnt > 0;
-        if (cnt > 0) shipMesh.instanceMatrix.needsUpdate = true;
+      baseBbMesh.count = baseCount;
+      baseBbMesh.visible = baseCount > 0;
+      if (baseCount > 0) {
+        baseBbMesh.instanceMatrix.needsUpdate = true;
+        if (baseBbMesh.instanceColor) baseBbMesh.instanceColor.needsUpdate = true;
       }
     }
 
@@ -3487,7 +3333,7 @@ export class BedWarsEngine {
       bed.visible = !this.bedOccluded.get(tid);
     }
 
-    // 5. Alive bots (frustum + >120u cull + occlusion + 1-mesh LOD >=10m)
+    // 5. Alive bots (frustum + >130u cull + occlusion + 1-mesh LOD >=10m)
     const isPlaying = this.phase === 'playing';
     for (let i = 0; i < this.bots.length; i++) {
       const bot = this.bots[i];
@@ -3498,7 +3344,7 @@ export class BedWarsEngine {
       const bdx = bot.x - camX;
       const bdz = bot.z - camZ;
       const bDistSq = bdx * bdx + bdz * bdz;
-      if (bDistSq > 14400) {
+      if (bDistSq > 16900) {
         bot.rig.root.visible = false;
         frustumCulled++;
         continue;
@@ -3516,7 +3362,7 @@ export class BedWarsEngine {
       const vis = !bot.occluded;
       bot.rig.root.visible = vis;
       if (vis) {
-        const articulated = bDistSq < 25; // <5m full animated limbs; >=5m complete 1-draw-call trooper LOD
+        const articulated = bDistSq < 64; // <8m full animated limbs; >=8m complete 1-draw-call trooper LOD
         bot.rig.bodyGroup.visible = articulated;
         bot.rig.lodMesh.visible = !articulated;
         if (articulated) {
@@ -3560,10 +3406,10 @@ export class BedWarsEngine {
         const dx = bot.x - camX;
         const dz = bot.z - camZ;
         if (dx * dx + dz * dz > 1024) continue;
-        const gTop = this.world.groundTopAtBox(bot.x - 0.28, bot.z - 0.28, bot.x + 0.28, bot.z + 0.28, bot.y + 0.5);
+        const gTop = this.world.groundTopAt(bot.x, bot.z, bot.y + 0.5);
         if (gTop !== null && bot.y - gTop < 4.5) {
           const s = Math.max(0.45, 1.35 - Math.max(0, bot.y - gTop) * 0.18);
-          _vec3.set(bot.x, gTop + 0.03, bot.z);
+          _vec3.set(bot.x, gTop + 0.025, bot.z);
           _scale.set(s, 1, s);
           _mat4.compose(_vec3, _quat, _scale);
           this.shadowDecalMesh.setMatrixAt(shCount++, _mat4);
@@ -3572,10 +3418,10 @@ export class BedWarsEngine {
 
       // Player grounded shadow decal under feet
       if (this.phase === 'playing' && this.pAlive && shCount < this.shadowDecalCapacity) {
-        const pgTop = this.world.groundTopAtBox(this.px - PLAYER_HALF_W, this.pz - PLAYER_HALF_W, this.px + PLAYER_HALF_W, this.pz + PLAYER_HALF_W, this.py + 0.5);
+        const pgTop = this.world.groundTopAt(this.px, this.pz, this.py + 0.5);
         if (pgTop !== null && this.py - pgTop < 5.0) {
           const s = Math.max(0.55, 1.5 - Math.max(0, this.py - pgTop) * 0.16);
-          _vec3.set(this.px, pgTop + 0.03, this.pz);
+          _vec3.set(this.px, pgTop + 0.028, this.pz);
           _scale.set(s, 1, s);
           _mat4.compose(_vec3, _quat, _scale);
           this.shadowDecalMesh.setMatrixAt(shCount++, _mat4);
@@ -3619,8 +3465,8 @@ export class BedWarsEngine {
       const dx = cp.x - camX;
       const dz = cp.z - camZ;
       const distSq = dx * dx + dz * dz;
-      const isDiaCrystal = Math.abs(cp.x) > 34 && Math.abs(cp.x) < 52 && Math.abs(cp.z) > 34 && Math.abs(cp.z) < 52;
-      const hideCrystal = distSq > (isDiaCrystal ? 8464 : 14400) || (cp.team !== undefined && this.baseSilhouetted[cp.team]);
+      // Hide crystal beyond 130u, or when its 28-120u shrine billboard already shows the crystal
+      const hideCrystal = distSq > 16900 || (cp.isShrine && distSq >= 784);
       if (hideCrystal) {
         _vec3.set(cp.x, -999, cp.z);
         _quat.identity();

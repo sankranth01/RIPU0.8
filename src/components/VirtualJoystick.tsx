@@ -77,18 +77,9 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ onVirtualKey }
 
   useEffect(() => {
     const onWindowBlur = () => releaseAll();
-    const onGlobalUp = (e: PointerEvent) => {
-      if (pointerIdRef.current !== null && e.pointerId === pointerIdRef.current) {
-        releaseAll();
-      }
-    };
     window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('pointerup', onGlobalUp);
-    window.addEventListener('pointercancel', onGlobalUp);
     return () => {
       window.removeEventListener('blur', onWindowBlur);
-      window.removeEventListener('pointerup', onGlobalUp);
-      window.removeEventListener('pointercancel', onGlobalUp);
       for (const code of MOVE_KEYS) {
         if (pressedRef.current[code]) {
           pressedRef.current[code] = false;
