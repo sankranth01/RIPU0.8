@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sfx } from './audio';
 import {
+  BLOCK_SIMPLE_COLORS,
   BotRig,
   ViewModelRig,
   applyArmorColorToBot,
@@ -9,6 +10,8 @@ import {
   buildFirstPersonViewModel,
   buildNpcModel,
   buildSkyDome,
+  buildStaticChunkSimplifiedMesh,
+  enableFrustumCulling,
   getPickupInstancedAssets,
 } from './models';
 import {
@@ -101,6 +104,7 @@ interface BotEntity {
   targetIslandIdx: number;
   rig: BotRig;
   koTimer: number;
+  occluded?: boolean;
 }
 
 interface PickupEntity {
@@ -149,6 +153,63 @@ interface ParticleState {
   scale: number;
 }
 
+interface StaticChunk {
+  key: number;
+  group: THREE.Group;
+  fullGroup: THREE.Group;
+  midMesh: THREE.Mesh | null;
+  farProxy: THREE.Mesh | null;
+  box: THREE.Box3;
+  sphere: THREE.Sphere;
+  blockCount: number;
+  occluderIdx: number;
+  occluded: boolean;
+}
+
+interface PlacedChunk {
+  key: number;
+  group: THREE.Group;
+  fullGroup: THREE.Group;
+  midMesh: THREE.InstancedMesh | null;
+  farProxy: THREE.Mesh | null;
+  box: THREE.Box3;
+  sphere: THREE.Sphere;
+  blockCount: number;
+  occluded: boolean;
+}
+
+interface IslandOccluder {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  topY: number;
+}
+
+interface NpcCluster {
+  group: THREE.Group;
+  sphere: THREE.Sphere;
+  occluded: boolean;
+}
+
+interface ShrineCluster {
+  group: THREE.Object3D;
+  sphere: THREE.Sphere;
+  occluderIdx: number;
+  occluded: boolean;
+}
+
+const CHUNK_SIZE = 16;
+const LOD_NEAR_DIST = 40;
+const LOD_MID_DIST = 90;
+const OCCLUSION_CHECK_INTERVAL = 2;
+
+function chunkKeyXZ(x: number, z: number): number {
+  const cx = Math.floor(x / CHUNK_SIZE);
+  const cz = Math.floor(z / CHUNK_SIZE);
+  return ((cx + 64) << 8) | ((cz + 64) & 0xff);
+}
+
 const MAX_PIXEL_RATIO = 1.0;
 const MOBILE_PIXEL_RATIO = 0.85;
 const PARTICLE_POOL_SIZE = 60;
@@ -163,7 +224,12 @@ const BED_DEFEND_OFFSETS: ReadonlyArray<readonly [number, number]> = [
 
 // Pre-allocated scratch math helpers (zero GC inside render/physics loop)
 const _mat4 = new THREE.Matrix4();
+const _projScreenMat = new THREE.Matrix4();
+const _frustum = new THREE.Frustum();
 const _vec3 = new THREE.Vector3();
+const _dirToTgt = new THREE.Vector3();
+const _toOcc = new THREE.Vector3();
+const _sphere = new THREE.Sphere();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3(1, 1, 1);
@@ -213,14 +279,32 @@ export class BedWarsEngine {
   private materials: MaterialBank;
   private world: VoxelWorld = new VoxelWorld();
 
-  private voxelMeshes: Map<BlockType, THREE.InstancedMesh> = new Map();
-  private placedVoxelMeshes: Map<BlockType, THREE.InstancedMesh> = new Map();
+  private staticChunks: StaticChunk[] = [];
+  private placedChunks: PlacedChunk[] = [];
+  private staticChunksDirty = true;
+  private placedMidMat!: THREE.MeshLambertMaterial;
+  private placedProxyMat!: THREE.MeshLambertMaterial;
+  private proxyMats: Map<number, THREE.MeshLambertMaterial> = new Map();
+  private occluders: IslandOccluder[] = [];
+  private occlusionFrame = 0;
   private bedMeshes: Map<TeamId, THREE.Object3D> = new Map();
+  private bedOccluded: Map<TeamId, boolean> = new Map();
   private cloudMesh!: THREE.InstancedMesh;
   private cloudMat!: THREE.MeshLambertMaterial;
   private cloudData: CloudInstanceData[] = [];
   private shrineCrystals: THREE.Object3D[] = [];
+  private shrineClusters: ShrineCluster[] = [];
+  private npcGroups: NpcCluster[] = [];
   private npcLabels: THREE.Object3D[] = [];
+  private renderStatsSnapshot = {
+    visibleStaticChunks: 0,
+    visiblePlacedChunks: 0,
+    lod0Chunks: 0,
+    lod1Chunks: 0,
+    lod2Chunks: 0,
+    frustumCulledChunks: 0,
+    occludedChunks: 0,
+  };
   private viewModel: ViewModelRig;
   private lastVmSword: SwordTier | null = null;
   private lastVmPick: PickaxeTier | null = null;
@@ -403,8 +487,18 @@ export class BedWarsEngine {
     // Sky dome
     this.scene.add(buildSkyDome());
 
-    // Procedural material library (all MeshLambertMaterial)
+    // Procedural material library (all MeshLambertMaterial) + shared chunk LOD materials
     this.materials = createMaterialBank(this.renderer);
+    this.placedMidMat = new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true });
+    this.placedProxyMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8, flatShading: true });
+
+    // Precompute major solid island occluders (Center Citadel + 4 Team Base Islands)
+    this.occluders = [{ x: 0.5, y: 0.5, z: 0.5, radius: 6.4, topY: 9.5 }];
+    for (const tid of TEAM_ORDER) {
+      const c = TEAM_CONFIGS[tid].islandCenter;
+      this.occluders.push({ x: c.x + 0.5, y: 0.5, z: c.z + 0.5, radius: 6.0, topY: 7.5 });
+      this.bedOccluded.set(tid, false);
+    }
 
     // Instanced voxel clouds (1 draw call total)
     this.buildClouds();
@@ -412,11 +506,12 @@ export class BedWarsEngine {
     // Floating crystals atop Center Emerald & Diamond shrines + NPC landmarks
     this.buildShrineCrystals();
 
-    // Instanced pickup batches (max 4 draw calls total across entire map)
+    // Instanced pickup batches (max 4 draw calls total across entire map, frustum culled via tight bounding sphere)
     const pAssets = getPickupInstancedAssets();
     const makePickupBatch = (type: ResourceType) => {
       const m = new THREE.InstancedMesh(pAssets[type].geometry, pAssets[type].material, PICKUP_POOL_CAPACITY);
-      m.frustumCulled = false;
+      m.frustumCulled = true;
+      m.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1);
       m.castShadow = false;
       m.receiveShadow = false;
       m.count = 0;
@@ -443,10 +538,11 @@ export class BedWarsEngine {
       arrow: new THREE.MeshBasicMaterial({ color: 0xfef3c7 }),
     };
 
-    // Pooled instanced particle ring buffer (<= 60 active, shared boxGeo + MeshLambertMaterial)
+    // Pooled instanced particle ring buffer (<= 60 active, shared boxGeo + MeshLambertMaterial, frustum culled)
     this.particleMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.particleMesh = new THREE.InstancedMesh(this.boxGeo, this.particleMat, PARTICLE_POOL_SIZE);
-    this.particleMesh.frustumCulled = false;
+    this.particleMesh.frustumCulled = true;
+    this.particleMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1);
     this.particleMesh.castShadow = false;
     this.particleMesh.receiveShadow = false;
     this.particleMesh.count = PARTICLE_POOL_SIZE;
@@ -478,6 +574,7 @@ export class BedWarsEngine {
       edges,
       new THREE.LineBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.8 }),
     );
+    this.selectionBox.frustumCulled = true;
     this.selectionBox.visible = false;
     this.scene.add(this.selectionBox);
 
@@ -535,7 +632,7 @@ export class BedWarsEngine {
       [18, 30, 14],
     ];
     this.cloudMesh = new THREE.InstancedMesh(this.boxGeo, this.cloudMat, positions.length * 2);
-    this.cloudMesh.frustumCulled = false;
+    this.cloudMesh.frustumCulled = true;
     this.cloudMesh.castShadow = false;
     this.cloudMesh.receiveShadow = false;
 
@@ -561,6 +658,7 @@ export class BedWarsEngine {
       this.cloudMesh.setMatrixAt(i, _mat4);
     }
     this.cloudMesh.instanceMatrix.needsUpdate = true;
+    this.cloudMesh.computeBoundingSphere();
   }
 
   private buildShrineCrystals() {
@@ -580,8 +678,15 @@ export class BedWarsEngine {
     emHalo.rotation.x = Math.PI * 0.42;
     emGroup.add(emCrystal, emHalo);
     emGroup.position.set(0.5, 11.4, 0.5);
+    enableFrustumCulling(emGroup);
     this.scene.add(emGroup);
     this.shrineCrystals.push(emGroup);
+    this.shrineClusters.push({
+      group: emGroup,
+      sphere: new THREE.Sphere(new THREE.Vector3(0.5, 11.4, 0.5), 2.0),
+      occluderIdx: 0,
+      occluded: false,
+    });
 
     const diaMat = new THREE.MeshLambertMaterial({
       color: 0x67e8f9,
@@ -600,8 +705,15 @@ export class BedWarsEngine {
       ring.rotation.x = Math.PI * 0.4;
       dg.add(c, ring);
       dg.position.set(d.x + 0.5, 5.7, d.z + 0.5);
+      enableFrustumCulling(dg);
       this.scene.add(dg);
       this.shrineCrystals.push(dg);
+      this.shrineClusters.push({
+        group: dg,
+        sphere: new THREE.Sphere(new THREE.Vector3(d.x + 0.5, 5.7, d.z + 0.5), 1.5),
+        occluderIdx: -1,
+        occluded: false,
+      });
     }
 
     for (const tid of TEAM_ORDER) {
@@ -609,14 +721,26 @@ export class BedWarsEngine {
       const shopNpc = buildNpcModel('shop', tid, this.materials.contactShadowTex);
       shopNpc.position.set(cfg.shopNpcPos.x, cfg.shopNpcPos.y, cfg.shopNpcPos.z);
       shopNpc.lookAt(cfg.islandCenter.x, cfg.shopNpcPos.y, cfg.islandCenter.z);
+      enableFrustumCulling(shopNpc);
       this.scene.add(shopNpc);
+      this.npcGroups.push({
+        group: shopNpc,
+        sphere: new THREE.Sphere(new THREE.Vector3(cfg.shopNpcPos.x, cfg.shopNpcPos.y + 1.0, cfg.shopNpcPos.z), 1.6),
+        occluded: false,
+      });
       const shopLbl = shopNpc.getObjectByName('npcLabel');
       if (shopLbl) this.npcLabels.push(shopLbl);
 
       const upgNpc = buildNpcModel('upgrade', tid, this.materials.contactShadowTex);
       upgNpc.position.set(cfg.upgradeNpcPos.x, cfg.upgradeNpcPos.y, cfg.upgradeNpcPos.z);
       upgNpc.lookAt(cfg.islandCenter.x, cfg.upgradeNpcPos.y, cfg.islandCenter.z);
+      enableFrustumCulling(upgNpc);
       this.scene.add(upgNpc);
+      this.npcGroups.push({
+        group: upgNpc,
+        sphere: new THREE.Sphere(new THREE.Vector3(cfg.upgradeNpcPos.x, cfg.upgradeNpcPos.y + 1.0, cfg.upgradeNpcPos.z), 1.6),
+        occluded: false,
+      });
       const upgLbl = upgNpc.getObjectByName('npcLabel');
       if (upgLbl) this.npcLabels.push(upgLbl);
     }
@@ -625,6 +749,7 @@ export class BedWarsEngine {
   private setupArena(mode: GameMode) {
     this.mode = mode;
     generateBedWarsWorld(this.world);
+    this.staticChunksDirty = true;
     this.rebuildVoxelMeshes();
     this.rebuildBeds();
     this.clearDynamicEntities();
@@ -791,64 +916,284 @@ export class BedWarsEngine {
     return Math.min(window.devicePixelRatio || 1, maxCap);
   }
 
-  private syncVoxelMeshMap(
-    meshMap: Map<BlockType, THREE.InstancedMesh>,
-    groups: Map<BlockType, Array<{ x: number; y: number; z: number }>>,
-    headroom: number,
-  ) {
-    for (const [type, mesh] of meshMap.entries()) {
-      const list = groups.get(type);
-      if (!list || list.length === 0) {
-        mesh.count = 0;
-        mesh.visible = false;
+  private getProxyMat(colorHex: number): THREE.MeshLambertMaterial {
+    let mat = this.proxyMats.get(colorHex);
+    if (!mat) {
+      mat = new THREE.MeshLambertMaterial({ color: colorHex, flatShading: true });
+      this.proxyMats.set(colorHex, mat);
+    }
+    return mat;
+  }
+
+  private disposeStaticChunks() {
+    for (let i = 0; i < this.staticChunks.length; i++) {
+      const ch = this.staticChunks[i];
+      this.scene.remove(ch.group);
+      ch.fullGroup.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      });
+      if (ch.midMesh) {
+        ch.midMesh.geometry.dispose();
       }
     }
+    this.staticChunks = [];
+  }
 
-    for (const [type, list] of groups.entries()) {
-      let mesh = meshMap.get(type);
-      if (!mesh || mesh.instanceMatrix.count < list.length) {
-        if (mesh) {
-          this.scene.remove(mesh);
-          mesh.dispose();
+  private disposePlacedChunks() {
+    for (let i = 0; i < this.placedChunks.length; i++) {
+      const ch = this.placedChunks[i];
+      this.scene.remove(ch.group);
+      ch.fullGroup.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) obj.dispose();
+      });
+      if (ch.midMesh) {
+        ch.midMesh.dispose();
+      }
+    }
+    this.placedChunks = [];
+  }
+
+  private rebuildStaticChunks(list: Array<{ x: number; y: number; z: number; type: BlockType }>) {
+    this.disposeStaticChunks();
+
+    const byChunk = new Map<number, Array<{ x: number; y: number; z: number; type: BlockType }>>();
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const key = chunkKeyXZ(b.x, b.z);
+      let arr = byChunk.get(key);
+      if (!arr) {
+        arr = [];
+        byChunk.set(key, arr);
+      }
+      arr.push(b);
+    }
+
+    for (const [key, chunkBlocks] of byChunk.entries()) {
+      const group = new THREE.Group();
+      const fullGroup = new THREE.Group();
+      const box = new THREE.Box3();
+      const byType = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
+
+      for (let i = 0; i < chunkBlocks.length; i++) {
+        const b = chunkBlocks[i];
+        _vec3.set(b.x, b.y, b.z);
+        box.expandByPoint(_vec3);
+        _vec3.set(b.x + 1, b.y + 1, b.z + 1);
+        box.expandByPoint(_vec3);
+
+        let arr = byType.get(b.type);
+        if (!arr) {
+          arr = [];
+          byType.set(b.type, arr);
         }
-        const capacity = Math.max(list.length + headroom, 128);
-        mesh = new THREE.InstancedMesh(this.boxGeo, this.materials.blocks[type], capacity);
-        mesh.receiveShadow = false;
+        arr.push(b);
+      }
+
+      for (const [type, typeBlocks] of byType.entries()) {
+        const mesh = new THREE.InstancedMesh(this.boxGeo, this.materials.blocks[type], typeBlocks.length);
         mesh.castShadow = false;
-        this.scene.add(mesh);
-        meshMap.set(type, mesh);
+        mesh.receiveShadow = false;
+        mesh.frustumCulled = true;
+        for (let i = 0; i < typeBlocks.length; i++) {
+          const b = typeBlocks[i];
+          _mat4.makeTranslation(b.x + 0.5, b.y + 0.5, b.z + 0.5);
+          mesh.setMatrixAt(i, _mat4);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+        fullGroup.add(mesh);
       }
-      mesh.visible = true;
-      mesh.count = list.length;
-      for (let i = 0; i < list.length; i++) {
-        const b = list[i];
-        _mat4.makeTranslation(b.x + 0.5, b.y + 0.5, b.z + 0.5);
-        mesh.setMatrixAt(i, _mat4);
+
+      const simplified = buildStaticChunkSimplifiedMesh(chunkBlocks, this.boxGeo);
+      const midMesh = simplified ? simplified.mesh : null;
+      if (midMesh) midMesh.visible = false;
+
+      let farProxy: THREE.Mesh | null = null;
+      if (chunkBlocks.length >= 6) {
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        farProxy = new THREE.Mesh(this.boxGeo, this.getProxyMat(simplified ? simplified.dominantColor : 0x8490a0));
+        farProxy.position.copy(center);
+        farProxy.scale.set(Math.max(1, size.x), Math.max(1, size.y), Math.max(1, size.z));
+        farProxy.castShadow = false;
+        farProxy.receiveShadow = false;
+        farProxy.frustumCulled = true;
+        farProxy.visible = false;
       }
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.computeBoundingSphere();
+
+      group.add(fullGroup);
+      if (midMesh) group.add(midMesh);
+      if (farProxy) group.add(farProxy);
+      enableFrustumCulling(group);
+
+      const sphere = new THREE.Sphere();
+      box.getBoundingSphere(sphere);
+
+      let occluderIdx = -1;
+      for (let oi = 0; oi < this.occluders.length; oi++) {
+        const occ = this.occluders[oi];
+        if (Math.hypot(sphere.center.x - occ.x, sphere.center.z - occ.z) < occ.radius + sphere.radius * 0.75) {
+          occluderIdx = oi;
+          break;
+        }
+      }
+
+      this.scene.add(group);
+      this.staticChunks.push({
+        key,
+        group,
+        fullGroup,
+        midMesh,
+        farProxy,
+        box,
+        sphere,
+        blockCount: chunkBlocks.length,
+        occluderIdx,
+        occluded: false,
+      });
+    }
+  }
+
+  private rebuildPlacedChunks(list: Array<{ x: number; y: number; z: number; type: BlockType }>) {
+    this.disposePlacedChunks();
+    if (list.length === 0) return;
+
+    const byChunk = new Map<number, Array<{ x: number; y: number; z: number; type: BlockType }>>();
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      const key = chunkKeyXZ(b.x, b.z);
+      let arr = byChunk.get(key);
+      if (!arr) {
+        arr = [];
+        byChunk.set(key, arr);
+      }
+      arr.push(b);
+    }
+
+    for (const [key, chunkBlocks] of byChunk.entries()) {
+      const group = new THREE.Group();
+      const fullGroup = new THREE.Group();
+      const box = new THREE.Box3();
+      const byType = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
+      let midCount = 0;
+
+      for (let i = 0; i < chunkBlocks.length; i++) {
+        const b = chunkBlocks[i];
+        _vec3.set(b.x, b.y, b.z);
+        box.expandByPoint(_vec3);
+        _vec3.set(b.x + 1, b.y + 1, b.z + 1);
+        box.expandByPoint(_vec3);
+
+        if (b.type !== 'lantern' && b.type !== 'glass_trim') midCount++;
+        let arr = byType.get(b.type);
+        if (!arr) {
+          arr = [];
+          byType.set(b.type, arr);
+        }
+        arr.push(b);
+      }
+
+      for (const [type, typeBlocks] of byType.entries()) {
+        const mesh = new THREE.InstancedMesh(this.boxGeo, this.materials.blocks[type], typeBlocks.length);
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.frustumCulled = true;
+        for (let i = 0; i < typeBlocks.length; i++) {
+          const b = typeBlocks[i];
+          _mat4.makeTranslation(b.x + 0.5, b.y + 0.5, b.z + 0.5);
+          mesh.setMatrixAt(i, _mat4);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+        fullGroup.add(mesh);
+      }
+
+      let midMesh: THREE.InstancedMesh | null = null;
+      if (midCount > 0) {
+        midMesh = new THREE.InstancedMesh(this.boxGeo, this.placedMidMat, midCount);
+        midMesh.castShadow = false;
+        midMesh.receiveShadow = false;
+        midMesh.frustumCulled = true;
+        let idx = 0;
+        for (let i = 0; i < chunkBlocks.length; i++) {
+          const b = chunkBlocks[i];
+          if (b.type === 'lantern' || b.type === 'glass_trim') continue;
+          _mat4.makeTranslation(b.x + 0.5, b.y + 0.5, b.z + 0.5);
+          midMesh.setMatrixAt(idx, _mat4);
+          _color.setHex(BLOCK_SIMPLE_COLORS[b.type] ?? 0x94a3b8);
+          midMesh.setColorAt(idx, _color);
+          idx++;
+        }
+        midMesh.instanceMatrix.needsUpdate = true;
+        if (midMesh.instanceColor) midMesh.instanceColor.needsUpdate = true;
+        midMesh.computeBoundingSphere();
+        midMesh.visible = false;
+      }
+
+      let farProxy: THREE.Mesh | null = null;
+      if (chunkBlocks.length >= 3) {
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+        farProxy = new THREE.Mesh(this.boxGeo, this.placedProxyMat);
+        farProxy.position.copy(center);
+        farProxy.scale.set(Math.max(1, size.x), Math.max(1, size.y), Math.max(1, size.z));
+        farProxy.castShadow = false;
+        farProxy.receiveShadow = false;
+        farProxy.frustumCulled = true;
+        farProxy.visible = false;
+      }
+
+      group.add(fullGroup);
+      if (midMesh) group.add(midMesh);
+      if (farProxy) group.add(farProxy);
+      enableFrustumCulling(group);
+
+      const sphere = new THREE.Sphere();
+      box.getBoundingSphere(sphere);
+
+      this.scene.add(group);
+      this.placedChunks.push({
+        key,
+        group,
+        fullGroup,
+        midMesh,
+        farProxy,
+        box,
+        sphere,
+        blockCount: chunkBlocks.length,
+        occluded: false,
+      });
     }
   }
 
   private rebuildVoxelMeshes() {
-    if (!this.world.dirty) return;
+    if (!this.world.dirty && !this.staticChunksDirty) return;
     this.world.dirty = false;
 
     const visible = this.world.getVisibleBlocks();
-    const staticGroups = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
-    const placedGroups = new Map<BlockType, Array<{ x: number; y: number; z: number }>>();
-    for (const v of visible) {
-      const target = v.protected ? staticGroups : placedGroups;
-      let arr = target.get(v.type);
-      if (!arr) {
-        arr = [];
-        target.set(v.type, arr);
+    const placedList: Array<{ x: number; y: number; z: number; type: BlockType }> = [];
+    const staticList: Array<{ x: number; y: number; z: number; type: BlockType }> | null = this.staticChunksDirty
+      ? []
+      : null;
+
+    for (let i = 0; i < visible.length; i++) {
+      const v = visible[i];
+      if (v.protected) {
+        if (staticList) staticList.push(v);
+      } else {
+        placedList.push(v);
       }
-      arr.push(v);
     }
 
-    this.syncVoxelMeshMap(this.voxelMeshes, staticGroups, 64);
-    this.syncVoxelMeshMap(this.placedVoxelMeshes, placedGroups, 256);
+    if (staticList) {
+      this.staticChunksDirty = false;
+      this.rebuildStaticChunks(staticList);
+    }
+    this.rebuildPlacedChunks(placedList);
   }
 
   private respawnPlayer() {
@@ -916,6 +1261,10 @@ export class BedWarsEngine {
       this.particleMesh.setColorAt(idx, _color);
     }
     this.particleMesh.visible = true;
+    if (this.particleMesh.boundingSphere) {
+      _sphere.set(_vec3.set(x, y, z), 6);
+      this.particleMesh.boundingSphere.union(_sphere);
+    }
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
   }
 
@@ -1839,6 +2188,10 @@ export class BedWarsEngine {
     let goldCount = 0;
     let diamondCount = 0;
     let emeraldCount = 0;
+    let ironMinX = Infinity, ironMinY = Infinity, ironMinZ = Infinity, ironMaxX = -Infinity, ironMaxY = -Infinity, ironMaxZ = -Infinity;
+    let goldMinX = Infinity, goldMinY = Infinity, goldMinZ = Infinity, goldMaxX = -Infinity, goldMaxY = -Infinity, goldMaxZ = -Infinity;
+    let diaMinX = Infinity, diaMinY = Infinity, diaMinZ = Infinity, diaMaxX = -Infinity, diaMaxY = -Infinity, diaMaxZ = -Infinity;
+    let emMinX = Infinity, emMinY = Infinity, emMinZ = Infinity, emMaxX = -Infinity, emMaxY = -Infinity, emMaxZ = -Infinity;
     _scale.set(1, 1, 1);
 
     for (let i = this.pickups.length - 1; i >= 0; i--) {
@@ -1883,31 +2236,62 @@ export class BedWarsEngine {
       }
 
       // Compose InstancedMesh transform with zero allocations
-      _vec3.set(p.x, p.y + Math.sin(nowSec * 3.2 + p.id) * 0.14, p.z);
+      const py = p.y + Math.sin(nowSec * 3.2 + p.id) * 0.14;
+      _vec3.set(p.x, py, p.z);
       _euler.set(0, nowSec * 1.9 + p.id, 0, 'XYZ');
       _quat.setFromEuler(_euler);
       _mat4.compose(_vec3, _quat, _scale);
 
       if (p.type === 'iron' && ironCount < PICKUP_POOL_CAPACITY) {
         this.pickupMeshes.iron.setMatrixAt(ironCount++, _mat4);
+        if (p.x < ironMinX) ironMinX = p.x; if (p.x > ironMaxX) ironMaxX = p.x;
+        if (py < ironMinY) ironMinY = py; if (py > ironMaxY) ironMaxY = py;
+        if (p.z < ironMinZ) ironMinZ = p.z; if (p.z > ironMaxZ) ironMaxZ = p.z;
       } else if (p.type === 'gold' && goldCount < PICKUP_POOL_CAPACITY) {
         this.pickupMeshes.gold.setMatrixAt(goldCount++, _mat4);
+        if (p.x < goldMinX) goldMinX = p.x; if (p.x > goldMaxX) goldMaxX = p.x;
+        if (py < goldMinY) goldMinY = py; if (py > goldMaxY) goldMaxY = py;
+        if (p.z < goldMinZ) goldMinZ = p.z; if (p.z > goldMaxZ) goldMaxZ = p.z;
       } else if (p.type === 'diamond' && diamondCount < PICKUP_POOL_CAPACITY) {
         this.pickupMeshes.diamond.setMatrixAt(diamondCount++, _mat4);
+        if (p.x < diaMinX) diaMinX = p.x; if (p.x > diaMaxX) diaMaxX = p.x;
+        if (py < diaMinY) diaMinY = py; if (py > diaMaxY) diaMaxY = py;
+        if (p.z < diaMinZ) diaMinZ = p.z; if (p.z > diaMaxZ) diaMaxZ = p.z;
       } else if (p.type === 'emerald' && emeraldCount < PICKUP_POOL_CAPACITY) {
         this.pickupMeshes.emerald.setMatrixAt(emeraldCount++, _mat4);
+        if (p.x < emMinX) emMinX = p.x; if (p.x > emMaxX) emMaxX = p.x;
+        if (py < emMinY) emMinY = py; if (py > emMaxY) emMaxY = py;
+        if (p.z < emMinZ) emMinZ = p.z; if (p.z > emMaxZ) emMaxZ = p.z;
       }
     }
 
-    const syncBatch = (mesh: THREE.InstancedMesh, count: number) => {
+    const syncBatch = (
+      mesh: THREE.InstancedMesh,
+      count: number,
+      minX: number,
+      minY: number,
+      minZ: number,
+      maxX: number,
+      maxY: number,
+      maxZ: number,
+    ) => {
       mesh.count = count;
       mesh.visible = count > 0;
-      if (count > 0) mesh.instanceMatrix.needsUpdate = true;
+      if (count > 0) {
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.boundingSphere) {
+          const cx = (minX + maxX) * 0.5;
+          const cy = (minY + maxY) * 0.5;
+          const cz = (minZ + maxZ) * 0.5;
+          mesh.boundingSphere.center.set(cx, cy, cz);
+          mesh.boundingSphere.radius = Math.hypot(maxX - cx, maxY - cy, maxZ - cz) + 0.8;
+        }
+      }
     };
-    syncBatch(this.pickupMeshes.iron, ironCount);
-    syncBatch(this.pickupMeshes.gold, goldCount);
-    syncBatch(this.pickupMeshes.diamond, diamondCount);
-    syncBatch(this.pickupMeshes.emerald, emeraldCount);
+    syncBatch(this.pickupMeshes.iron, ironCount, ironMinX, ironMinY, ironMinZ, ironMaxX, ironMaxY, ironMaxZ);
+    syncBatch(this.pickupMeshes.gold, goldCount, goldMinX, goldMinY, goldMinZ, goldMaxX, goldMaxY, goldMaxZ);
+    syncBatch(this.pickupMeshes.diamond, diamondCount, diaMinX, diaMinY, diaMinZ, diaMaxX, diaMaxY, diaMaxZ);
+    syncBatch(this.pickupMeshes.emerald, emeraldCount, emMinX, emMinY, emMinZ, emMaxX, emMaxY, emMaxZ);
   }
 
   private moveWithCollision(
@@ -2678,6 +3062,12 @@ export class BedWarsEngine {
   private updateParticles(dt: number) {
     if (this.activeParticleCount === 0) return;
     let anyChange = false;
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       if (!p.active) continue;
@@ -2694,6 +3084,9 @@ export class BedWarsEngine {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
+      if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      if (p.z < minZ) minZ = p.z; if (p.z > maxZ) maxZ = p.z;
       const s = PARTICLE_BASE_SIZE * p.scale * (1 - p.life / p.maxLife);
       _vec3.set(p.x, p.y, p.z);
       _scale.set(s, s, s);
@@ -2702,6 +3095,13 @@ export class BedWarsEngine {
     }
     if (anyChange) {
       this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.activeParticleCount > 0 && this.particleMesh.boundingSphere) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        this.particleMesh.boundingSphere.center.set(cx, cy, cz);
+        this.particleMesh.boundingSphere.radius = Math.hypot(maxX - cx, maxY - cy, maxZ - cz) + 0.5;
+      }
     }
     this.particleMesh.visible = this.activeParticleCount > 0;
   }
@@ -2769,6 +3169,217 @@ export class BedWarsEngine {
     } else {
       this.frameId = requestAnimationFrame(this.tick);
     }
+  }
+
+  private isSphereOccluded(targetCenter: THREE.Vector3, targetRadius: number, skipOccluderIdx: number): boolean {
+    const camPos = this.camera.position;
+    _dirToTgt.subVectors(targetCenter, camPos);
+    const dT = _dirToTgt.length();
+    if (dT < 14) return false;
+    _dirToTgt.divideScalar(dT);
+
+    for (let i = 0; i < this.occluders.length; i++) {
+      if (i === skipOccluderIdx) continue;
+      const occ = this.occluders[i];
+      if (camPos.y > occ.topY + 2.5) continue;
+
+      _toOcc.set(occ.x - camPos.x, occ.y - camPos.y, occ.z - camPos.z);
+      const dOSq = _toOcc.lengthSq();
+      const minOccD = occ.radius + 1.5;
+      if (dOSq <= minOccD * minOccD) continue;
+
+      const proj = _toOcc.dot(_dirToTgt);
+      if (proj <= 0 || proj >= dT - targetRadius - occ.radius) continue;
+
+      const perpSq = Math.max(0, dOSq - proj * proj);
+      const ratio = dT / proj;
+      const occRadiusAtT = occ.radius * ratio;
+      const offsetAtT = Math.sqrt(perpSq) * ratio;
+      if (offsetAtT + targetRadius < occRadiusAtT) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private updateVisibilityAndLod() {
+    this.camera.updateMatrixWorld();
+    _projScreenMat.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    _frustum.setFromProjectionMatrix(_projScreenMat);
+
+    const camPos = this.camera.position;
+    const runOcclusion = this.occlusionFrame % OCCLUSION_CHECK_INTERVAL === 0;
+    this.occlusionFrame++;
+
+    let visibleStatic = 0;
+    let visiblePlaced = 0;
+    let lod0 = 0;
+    let lod1 = 0;
+    let lod2 = 0;
+    let frustumCulled = 0;
+    let occludedCount = 0;
+
+    // 1. Static Island Chunks: Frustum + 2-frame Occlusion + 3-tier LOD
+    for (let i = 0; i < this.staticChunks.length; i++) {
+      const ch = this.staticChunks[i];
+      if (!_frustum.intersectsBox(ch.box)) {
+        ch.group.visible = false;
+        frustumCulled++;
+        continue;
+      }
+      if (runOcclusion) {
+        ch.occluded = this.isSphereOccluded(ch.sphere.center, ch.sphere.radius, ch.occluderIdx);
+      }
+      if (ch.occluded) {
+        ch.group.visible = false;
+        occludedCount++;
+        continue;
+      }
+
+      const dist = ch.box.distanceToPoint(camPos);
+      if (dist <= LOD_NEAR_DIST) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = true;
+        if (ch.midMesh) ch.midMesh.visible = false;
+        if (ch.farProxy) ch.farProxy.visible = false;
+        visibleStatic++;
+        lod0++;
+      } else if (dist <= LOD_MID_DIST && ch.midMesh) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = false;
+        ch.midMesh.visible = true;
+        if (ch.farProxy) ch.farProxy.visible = false;
+        visibleStatic++;
+        lod1++;
+      } else if (ch.farProxy) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = false;
+        if (ch.midMesh) ch.midMesh.visible = false;
+        ch.farProxy.visible = true;
+        visibleStatic++;
+        lod2++;
+      } else {
+        ch.group.visible = false;
+      }
+    }
+
+    // 2. Placed Block Chunks: Frustum + 2-frame Occlusion + 3-tier LOD
+    for (let i = 0; i < this.placedChunks.length; i++) {
+      const ch = this.placedChunks[i];
+      if (!_frustum.intersectsBox(ch.box)) {
+        ch.group.visible = false;
+        frustumCulled++;
+        continue;
+      }
+      if (runOcclusion) {
+        ch.occluded = this.isSphereOccluded(ch.sphere.center, ch.sphere.radius, -1);
+      }
+      if (ch.occluded) {
+        ch.group.visible = false;
+        occludedCount++;
+        continue;
+      }
+
+      const dist = ch.box.distanceToPoint(camPos);
+      if (dist <= LOD_NEAR_DIST) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = true;
+        if (ch.midMesh) ch.midMesh.visible = false;
+        if (ch.farProxy) ch.farProxy.visible = false;
+        visiblePlaced++;
+        lod0++;
+      } else if (dist <= LOD_MID_DIST && ch.midMesh) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = false;
+        ch.midMesh.visible = true;
+        if (ch.farProxy) ch.farProxy.visible = false;
+        visiblePlaced++;
+        lod1++;
+      } else if (ch.farProxy) {
+        ch.group.visible = true;
+        ch.fullGroup.visible = false;
+        if (ch.midMesh) ch.midMesh.visible = false;
+        ch.farProxy.visible = true;
+        visiblePlaced++;
+        lod2++;
+      } else {
+        ch.group.visible = false;
+      }
+    }
+
+    // 3. Shrine crystals (frustum + occlusion + far distance cull)
+    for (let i = 0; i < this.shrineClusters.length; i++) {
+      const sc = this.shrineClusters[i];
+      sc.sphere.center.y = sc.group.position.y;
+      if (!_frustum.intersectsSphere(sc.sphere) || sc.sphere.center.distanceToSquared(camPos) > 9025) {
+        sc.group.visible = false;
+        continue;
+      }
+      if (runOcclusion) {
+        sc.occluded = this.isSphereOccluded(sc.sphere.center, sc.sphere.radius, sc.occluderIdx);
+      }
+      sc.group.visible = !sc.occluded;
+    }
+
+    // 4. NPCs (frustum + occlusion + far distance cull)
+    for (let i = 0; i < this.npcGroups.length; i++) {
+      const npc = this.npcGroups[i];
+      if (!_frustum.intersectsSphere(npc.sphere) || npc.sphere.center.distanceToSquared(camPos) > 7225) {
+        npc.group.visible = false;
+        continue;
+      }
+      if (runOcclusion) {
+        npc.occluded = this.isSphereOccluded(npc.sphere.center, npc.sphere.radius, -1);
+      }
+      npc.group.visible = !npc.occluded;
+    }
+
+    // 5. Team beds (frustum + occlusion + far distance cull)
+    for (let ti = 0; ti < TEAM_ORDER.length; ti++) {
+      const tid = TEAM_ORDER[ti];
+      const bed = this.bedMeshes.get(tid);
+      if (!bed) continue;
+      if (!this.teams[tid].bedAlive) {
+        bed.visible = false;
+        continue;
+      }
+      _sphere.set(bed.position, 1.4);
+      if (!_frustum.intersectsSphere(_sphere) || _sphere.center.distanceToSquared(camPos) > 9025) {
+        bed.visible = false;
+        continue;
+      }
+      if (runOcclusion) {
+        this.bedOccluded.set(tid, this.isSphereOccluded(_sphere.center, 1.2, ti + 1));
+      }
+      bed.visible = !this.bedOccluded.get(tid);
+    }
+
+    // 6. Alive bots (frustum + occlusion visibility cull without touching AI/physics)
+    for (let i = 0; i < this.bots.length; i++) {
+      const bot = this.bots[i];
+      if (!bot.alive) {
+        bot.rig.root.visible = false;
+        continue;
+      }
+      _sphere.center.set(bot.x, bot.y + 1.0, bot.z);
+      _sphere.radius = 1.3;
+      if (!_frustum.intersectsSphere(_sphere)) {
+        bot.rig.root.visible = false;
+        continue;
+      }
+      if (runOcclusion) {
+        bot.occluded = this.isSphereOccluded(_sphere.center, 1.1, -1);
+      }
+      bot.rig.root.visible = !bot.occluded;
+    }
+
+    this.renderStatsSnapshot.visibleStaticChunks = visibleStatic;
+    this.renderStatsSnapshot.visiblePlacedChunks = visiblePlaced;
+    this.renderStatsSnapshot.lod0Chunks = lod0;
+    this.renderStatsSnapshot.lod1Chunks = lod1;
+    this.renderStatsSnapshot.lod2Chunks = lod2;
+    this.renderStatsSnapshot.frustumCulledChunks = frustumCulled;
+    this.renderStatsSnapshot.occludedChunks = occludedCount;
   }
 
   private tick = () => {
@@ -2867,6 +3478,7 @@ export class BedWarsEngine {
       this.camera.lookAt(0, 3, 0);
     }
 
+    this.updateVisibilityAndLod();
     this.renderer.render(this.scene, this.camera);
     this.scheduleNextTick();
   };
@@ -2939,6 +3551,7 @@ export class BedWarsEngine {
       geometries: this.renderer.info.memory.geometries,
       textures: this.renderer.info.memory.textures,
       pixelRatio: this.renderer.getPixelRatio(),
+      ...this.renderStatsSnapshot,
     };
   }
 
@@ -2950,8 +3563,12 @@ export class BedWarsEngine {
     this.cleanupFns.forEach((fn) => fn());
     this.cleanupFns = [];
     this.exitPointerLock();
-    for (const m of this.voxelMeshes.values()) m.dispose();
-    for (const m of this.placedVoxelMeshes.values()) m.dispose();
+    this.disposeStaticChunks();
+    this.disposePlacedChunks();
+    this.placedMidMat.dispose();
+    this.placedProxyMat.dispose();
+    for (const m of this.proxyMats.values()) m.dispose();
+    this.proxyMats.clear();
     for (const m of Object.values(this.pickupMeshes)) m.dispose();
     this.cloudMesh.dispose();
     this.cloudMat.dispose();

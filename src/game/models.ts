@@ -1,6 +1,76 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { ArmorTier, ResourceType, SwordTier, TEAM_CONFIGS, TeamId } from './types';
+import { ArmorTier, BlockType, ResourceType, SwordTier, TEAM_CONFIGS, TeamId } from './types';
+
+export function enableFrustumCulling(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    obj.frustumCulled = true;
+  });
+}
+
+export const BLOCK_SIMPLE_COLORS: Record<BlockType, number> = {
+  grass: 0x56ae48,
+  dirt: 0x7e583c,
+  stone: 0x8490a0,
+  cobble: 0x7e8896,
+  deepslate: 0x384254,
+  wood_log: 0x6a482c,
+  planks: 0xb4864e,
+  endstone: 0xdad6a8,
+  obsidian: 0x2a1c42,
+  wool_red: 0xe03a40,
+  wool_blue: 0x307cf2,
+  wool_yellow: 0xecbc24,
+  wool_green: 0x2ac662,
+  forge_plate: 0x525a6a,
+  gold_block: 0xd9a423,
+  diamond_block: 0x2ec4e8,
+  emerald_block: 0x22b862,
+  glass_trim: 0xe0f2fe,
+  lantern: 0xffcb6b,
+  bed_red: 0xe03a40,
+  bed_blue: 0x307cf2,
+  bed_yellow: 0xecbc24,
+  bed_green: 0x2ac662,
+};
+
+export const sharedChunkLodMat = new THREE.MeshLambertMaterial({
+  vertexColors: true,
+  flatShading: true,
+});
+
+export function buildStaticChunkSimplifiedMesh(
+  blocks: ReadonlyArray<{ x: number; y: number; z: number; type: BlockType }>,
+  unitBoxGeo: THREE.BoxGeometry,
+): { mesh: THREE.Mesh; dominantColor: number } | null {
+  const parts: ColoredPart[] = [];
+  let dominantColor = 0x8490a0;
+  let bestWeight = -1;
+  const counts = new Map<number, number>();
+
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    // LOD1 (40-90u) drops small decorative cubes (lanterns, glass trims)
+    if (b.type === 'lantern' || b.type === 'glass_trim') continue;
+    const col = BLOCK_SIMPLE_COLORS[b.type] ?? 0x8490a0;
+    parts.push({ geo: unitBoxGeo, color: col, px: b.x + 0.5, py: b.y + 0.5, pz: b.z + 0.5 });
+    // Prefer top-surface color (y >= 0) for the far LOD2 proxy silhouette
+    const weight = (counts.get(col) ?? 0) + (b.y >= 0 ? 3 : 1);
+    counts.set(col, weight);
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      dominantColor = col;
+    }
+  }
+
+  if (parts.length === 0) return null;
+  const mergedGeo = mergeColoredParts(parts);
+  const mesh = new THREE.Mesh(mergedGeo, sharedChunkLodMat);
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.frustumCulled = true;
+  return { mesh, dominantColor };
+}
 
 interface ColoredPart {
   geo: THREE.BufferGeometry;
@@ -100,7 +170,9 @@ export function buildSkyDome(): THREE.Mesh {
       }
     `,
   });
-  return new THREE.Mesh(geo, mat);
+  const dome = new THREE.Mesh(geo, mat);
+  dome.frustumCulled = true;
+  return dome;
 }
 
 const sharedBedMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
@@ -148,7 +220,11 @@ export function buildBedModel(team: TeamId): THREE.Mesh {
   seamGeo.dispose();
   pillowGeo.dispose();
 
-  return new THREE.Mesh(mergedGeo, sharedBedMat);
+  const bedMesh = new THREE.Mesh(mergedGeo, sharedBedMat);
+  bedMesh.frustumCulled = true;
+  bedMesh.castShadow = false;
+  bedMesh.receiveShadow = false;
+  return bedMesh;
 }
 
 function makeSpriteLabel(text: string, subText: string, accentHex: string): THREE.Sprite {
@@ -255,6 +331,7 @@ export function buildNpcModel(kind: 'shop' | 'upgrade', team: TeamId, shadowTex:
   label.name = 'npcLabel';
   group.add(label);
 
+  enableFrustumCulling(group);
   return group;
 }
 
@@ -464,6 +541,8 @@ export function buildBotModel(team: TeamId, name: string, shadowTex: THREE.Textu
   nameSprite.scale.set(1.75, 0.32, 1);
   nameSprite.position.set(0, 2.45, 0);
   root.add(nameSprite);
+
+  enableFrustumCulling(root);
 
   return {
     root,
@@ -766,6 +845,8 @@ export function buildFirstPersonViewModel(team: TeamId): ViewModelRig {
   stickGroup.rotation.set(0.18, -0.35, 0.1);
   stickGroup.visible = false;
   root.add(stickGroup);
+
+  enableFrustumCulling(root);
 
   return {
     root,
