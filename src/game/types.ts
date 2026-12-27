@@ -197,7 +197,7 @@ export const BASE_HALF = 13; // 26x26 surrounding base islands
 export const DIAMOND_HALF = 5; // 10x10 diamond islands
 
 export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
-  // Blue (Player team) on West (-X) island facing Center (+X)
+  // Blue (Player team) on West (-X) Sky-Ship facing Center (+X)
   blue: {
     id: 'blue',
     name: 'Blue',
@@ -210,13 +210,13 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: -ISLAND_DIST, z: 0 },
     spawnPos: { x: -ISLAND_DIST - 2, y: 1.01, z: 0 },
     spawnYaw: -Math.PI / 2, // facing East (+X) toward Center
-    bedPos: { x: -ISLAND_DIST + 5, y: 1, z: 0, dx: -1, dz: 0 },
-    forgePos: { x: -ISLAND_DIST - 8, y: 1, z: 0 },
-    shopNpcPos: { x: -ISLAND_DIST - 2, y: 1, z: 7, yaw: Math.PI },
-    upgradeNpcPos: { x: -ISLAND_DIST - 2, y: 1, z: -7, yaw: 0 },
+    bedPos: { x: -ISLAND_DIST - 9, y: 2, z: 0, dx: 1, dz: 0 },
+    forgePos: { x: -ISLAND_DIST + 3, y: 1, z: 0 },
+    shopNpcPos: { x: -ISLAND_DIST - 1, y: 1, z: 5, yaw: Math.PI },
+    upgradeNpcPos: { x: -ISLAND_DIST - 1, y: 1, z: -5, yaw: 0 },
     bridgeDir: { x: 1, z: 0 },
   },
-  // Red on East (+X) island facing Center (-X)
+  // Red on East (+X) Sky-Ship facing Center (-X)
   red: {
     id: 'red',
     name: 'Red',
@@ -229,13 +229,13 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: ISLAND_DIST, z: 0 },
     spawnPos: { x: ISLAND_DIST + 2, y: 1.01, z: 0 },
     spawnYaw: Math.PI / 2, // facing West (-X) toward Center
-    bedPos: { x: ISLAND_DIST - 5, y: 1, z: 0, dx: 1, dz: 0 },
-    forgePos: { x: ISLAND_DIST + 8, y: 1, z: 0 },
-    shopNpcPos: { x: ISLAND_DIST + 2, y: 1, z: -7, yaw: 0 },
-    upgradeNpcPos: { x: ISLAND_DIST + 2, y: 1, z: 7, yaw: Math.PI },
+    bedPos: { x: ISLAND_DIST + 9, y: 2, z: 0, dx: -1, dz: 0 },
+    forgePos: { x: ISLAND_DIST - 3, y: 1, z: 0 },
+    shopNpcPos: { x: ISLAND_DIST + 1, y: 1, z: -5, yaw: 0 },
+    upgradeNpcPos: { x: ISLAND_DIST + 1, y: 1, z: 5, yaw: Math.PI },
     bridgeDir: { x: -1, z: 0 },
   },
-  // Yellow on North (-Z) island facing Center (+Z)
+  // Yellow on North (-Z) Sky-Ship facing Center (+Z)
   yellow: {
     id: 'yellow',
     name: 'Yellow',
@@ -248,13 +248,13 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: 0, z: -ISLAND_DIST },
     spawnPos: { x: 0, y: 1.01, z: -ISLAND_DIST - 2 },
     spawnYaw: Math.PI, // facing South (+Z) toward Center
-    bedPos: { x: 0, y: 1, z: -ISLAND_DIST + 5, dx: 0, dz: -1 },
-    forgePos: { x: 0, y: 1, z: -ISLAND_DIST - 8 },
-    shopNpcPos: { x: -7, y: 1, z: -ISLAND_DIST - 2, yaw: -Math.PI / 2 },
-    upgradeNpcPos: { x: 7, y: 1, z: -ISLAND_DIST - 2, yaw: Math.PI / 2 },
+    bedPos: { x: 0, y: 2, z: -ISLAND_DIST - 9, dx: 0, dz: 1 },
+    forgePos: { x: 0, y: 1, z: -ISLAND_DIST + 3 },
+    shopNpcPos: { x: -5, y: 1, z: -ISLAND_DIST - 1, yaw: -Math.PI / 2 },
+    upgradeNpcPos: { x: 5, y: 1, z: -ISLAND_DIST - 1, yaw: Math.PI / 2 },
     bridgeDir: { x: 0, z: 1 },
   },
-  // Green on South (+Z) island facing Center (-Z)
+  // Green on South (+Z) Sky-Ship facing Center (-Z)
   green: {
     id: 'green',
     name: 'Green',
@@ -267,10 +267,10 @@ export const TEAM_CONFIGS: Record<TeamId, TeamConfig> = {
     islandCenter: { x: 0, z: ISLAND_DIST },
     spawnPos: { x: 0, y: 1.01, z: ISLAND_DIST + 2 },
     spawnYaw: 0, // facing North (-Z) toward Center
-    bedPos: { x: 0, y: 1, z: ISLAND_DIST - 5, dx: 0, dz: 1 },
-    forgePos: { x: 0, y: 1, z: ISLAND_DIST + 8 },
-    shopNpcPos: { x: 7, y: 1, z: ISLAND_DIST + 2, yaw: Math.PI / 2 },
-    upgradeNpcPos: { x: -7, y: 1, z: ISLAND_DIST + 2, yaw: -Math.PI / 2 },
+    bedPos: { x: 0, y: 2, z: ISLAND_DIST + 9, dx: 0, dz: -1 },
+    forgePos: { x: 0, y: 1, z: ISLAND_DIST - 3 },
+    shopNpcPos: { x: 5, y: 1, z: ISLAND_DIST + 1, yaw: Math.PI / 2 },
+    upgradeNpcPos: { x: -5, y: 1, z: ISLAND_DIST + 1, yaw: -Math.PI / 2 },
     bridgeDir: { x: 0, z: -1 },
   },
 };

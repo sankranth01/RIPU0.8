@@ -265,10 +265,11 @@ export function buildArenaIslandMeshes(
 }
 
 export interface ArenaLandmarkAssets {
-  watchtower3dGeo: THREE.BufferGeometry;
-  tree3dGeo: THREE.BufferGeometry;
-  archway3dGeo: THREE.BufferGeometry;
-  shrine3dGeo: THREE.BufferGeometry;
+  pagoda3dGeo: THREE.BufferGeometry;
+  shipMastWood3dGeo: THREE.BufferGeometry;
+  shipMastSail3dGeo: THREE.BufferGeometry;
+  pine3dGeo: THREE.BufferGeometry;
+  crystal3dGeo: THREE.BufferGeometry;
   billboardGeo: THREE.PlaneGeometry;
   shadowDecalGeo: THREE.PlaneGeometry;
   crystalGeo: THREE.BufferGeometry;
@@ -280,57 +281,115 @@ export interface ArenaLandmarkAssets {
  * Builds Near-3D merged landmark geometries + 1 shared 2-triangle PlaneGeometry billboard + shadow decal quad.
  */
 export function buildArenaLandmarkAssets(): ArenaLandmarkAssets {
-  // 1. Watchtower 3D (stepped deepslate plinth, stone/slate shaft, white team-tintable parapet band, gold cap, lantern frame)
-  const watchtowerParts = [
-    makeColoredWorldBoxGeometry(2.6, 0.75, 2.6, 0, 0.375, 0, 0x384254, 0.94),
-    makeColoredWorldBoxGeometry(1.9, 3.3, 1.9, 0, 2.4, 0, 0x4b576d, 0.98),
-    makeColoredWorldBoxGeometry(2.45, 0.6, 2.45, 0, 4.35, 0, 0xffffff, 1.0),
-    makeColoredWorldBoxGeometry(2.55, 0.4, 2.55, 0, 4.85, 0, 0xd9a423, 1.05),
-    makeColoredWorldBoxGeometry(0.9, 0.75, 0.9, 0, 5.425, 0, 0xffcb6b, 1.08),
-  ];
-  const watchtower3dGeo = mergeGeometries(watchtowerParts, false);
-  for (const g of watchtowerParts) g.dispose();
-  watchtower3dGeo.computeBoundingSphere();
+  // 1. Multi-Tiered Center Pagoda Keep (mounted atop y=2..6.5 ground pillars; landmark pivot y=1 -> y_local = y_world - 1)
+  const pagodaParts: THREE.BufferGeometry[] = [
+    // Tier 1 overhanging dark-wood roof & upturned corner eaves (y_local = 5.5..6.6 -> y_world = 6.5..7.6)
+    makeColoredWorldBoxGeometry(19.0, 0.7, 19.0, 0, 5.85, 0, 0x4a2e1b, 0.96),
+    makeColoredWorldBoxGeometry(16.2, 0.45, 16.2, 0, 6.4, 0, 0x6b4328, 1.0),
+    makeColoredWorldBoxGeometry(19.4, 0.24, 19.4, 0, 5.48, 0, 0xd9a423, 1.04),
+    // Tier 1 upturned golden corner eaves
+    ...([-9.6, 9.6] as const).flatMap((ex) =>
+      ([-9.6, 9.6] as const).map((ez) =>
+        makeColoredWorldBoxGeometry(2.0, 0.65, 2.0, ex, 6.35, ez, 0xeab308, 1.06),
+      ),
+    ),
 
-  // 2. Stylized Blocky Tree 3D (trunk + root flare + 3 stacked canopy tiers)
-  const treeParts = [
-    makeColoredWorldBoxGeometry(0.68, 2.5, 0.68, 0, 1.25, 0, 0x6a482c, 0.96),
-    makeColoredWorldBoxGeometry(1.15, 0.35, 0.52, 0, 0.175, 0, 0x5c3c22, 0.95),
-    makeColoredWorldBoxGeometry(0.52, 0.35, 1.15, 0, 0.175, 0, 0x5c3c22, 0.95),
-    makeColoredWorldBoxGeometry(2.7, 1.25, 2.7, 0, 2.95, 0, 0x2f7d3a, 1.0),
-    makeColoredWorldBoxGeometry(2.1, 1.1, 2.1, 0, 4.05, 0, 0x429b4a, 1.02),
-    makeColoredWorldBoxGeometry(1.25, 0.85, 1.25, 0, 4.95, 0, 0x57b95c, 1.04),
-  ];
-  const tree3dGeo = mergeGeometries(treeParts, false);
-  for (const g of treeParts) g.dispose();
-  tree3dGeo.computeBoundingSphere();
+    // Tier 2 balcony deck (y_local = 6.6..7.2) + balcony railings (y_local = 7.2..8.3)
+    makeColoredWorldBoxGeometry(14.4, 0.6, 14.4, 0, 6.9, 0, 0xb4864e, 0.98),
+    makeColoredWorldBoxGeometry(14.4, 1.05, 0.65, 0, 7.725, -6.85, 0x5c3a22, 0.98),
+    makeColoredWorldBoxGeometry(14.4, 1.05, 0.65, 0, 7.725, 6.85, 0x5c3a22, 0.98),
+    makeColoredWorldBoxGeometry(0.65, 1.05, 13.1, -6.85, 7.725, 0, 0x5c3a22, 0.98),
+    makeColoredWorldBoxGeometry(0.65, 1.05, 13.1, 6.85, 7.725, 0, 0x5c3a22, 0.98),
+    makeColoredWorldBoxGeometry(14.6, 0.2, 0.75, 0, 8.32, -6.85, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(14.6, 0.2, 0.75, 0, 8.32, 6.85, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(0.75, 0.2, 13.1, -6.85, 8.32, 0, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(0.75, 0.2, 13.1, 6.85, 8.32, 0, 0xd9a423, 1.05),
 
-  // 3. Ruined Archway Monument 3D (open center [-2.6..2.6] matches world.ts colliders)
-  const archwayParts = [
-    makeColoredWorldBoxGeometry(1.8, 0.6, 1.8, -3.4, 0.3, 0, 0x384254, 0.95),
-    makeColoredWorldBoxGeometry(1.8, 0.6, 1.8, 3.4, 0.3, 0, 0x384254, 0.95),
-    makeColoredWorldBoxGeometry(1.4, 3.6, 1.4, -3.4, 2.4, 0, 0x7e8a9c, 0.98),
-    makeColoredWorldBoxGeometry(1.4, 3.4, 1.4, 3.4, 2.3, 0, 0x7e8a9c, 0.96),
-    makeColoredWorldBoxGeometry(3.4, 0.75, 1.5, -2.5, 4.55, 0, 0x647084, 1.0),
-    makeColoredWorldBoxGeometry(2.7, 0.7, 1.5, 2.7, 4.35, 0, 0x8490a0, 1.0),
-    makeColoredWorldBoxGeometry(1.4, 0.6, 1.6, -0.3, 4.95, 0, 0xd9a423, 1.05),
-    makeColoredWorldBoxGeometry(1.1, 0.2, 1.1, -3.3, 5.02, 0, 0x4c9e3f, 1.02),
-    makeColoredWorldBoxGeometry(1.0, 0.2, 1.0, 3.3, 4.8, 0, 0x4c9e3f, 1.02),
-  ];
-  const archway3dGeo = mergeGeometries(archwayParts, false);
-  for (const g of archwayParts) g.dispose();
-  archway3dGeo.computeBoundingSphere();
+    // Tier 2 crimson/dark-wood keep walls & corner posts (y_local = 7.2..10.4)
+    makeColoredWorldBoxGeometry(9.4, 3.2, 9.4, 0, 8.8, 0, 0x6b2b29, 0.98),
+    makeColoredWorldBoxGeometry(1.4, 1.3, 9.6, 0, 8.9, 0, 0xffcb6b, 1.06), // glowing pagoda windows
+    makeColoredWorldBoxGeometry(9.6, 1.3, 1.4, 0, 8.9, 0, 0xffcb6b, 1.06),
 
-  // 4. Generator Shrine Pedestal 3D (bottom-center pivot y=0, total height 3.5 under floating crystal)
-  const shrineParts = [
-    makeColoredWorldBoxGeometry(2.4, 0.7, 2.4, 0, 0.35, 0, 0x6c788a, 0.95),
-    makeColoredWorldBoxGeometry(1.6, 2.0, 1.6, 0, 1.7, 0, 0x384254, 0.98),
-    makeColoredWorldBoxGeometry(2.1, 0.45, 2.1, 0, 2.925, 0, 0xd9a423, 1.05),
-    makeColoredWorldBoxGeometry(1.2, 0.35, 1.2, 0, 3.325, 0, 0x4c586e, 1.0),
+    // Tier 2 overhanging upturned roof (y_local = 10.4..11.6)
+    makeColoredWorldBoxGeometry(13.6, 0.7, 13.6, 0, 10.75, 0, 0x4a2e1b, 0.98),
+    makeColoredWorldBoxGeometry(11.0, 0.55, 11.0, 0, 11.35, 0, 0x6b4328, 1.0),
+    makeColoredWorldBoxGeometry(14.0, 0.22, 14.0, 0, 10.35, 0, 0xd9a423, 1.05),
+    ...([-6.9, 6.9] as const).flatMap((ex) =>
+      ([-6.9, 6.9] as const).map((ez) =>
+        makeColoredWorldBoxGeometry(1.6, 0.55, 1.6, ex, 11.2, ez, 0xeab308, 1.06),
+      ),
+    ),
+
+    // Tier 3 upper sanctum (y_local = 11.6..13.8) + pyramidal roof (y_local = 13.8..15.4) + golden spire (y_local = 15.4..19.2)
+    makeColoredWorldBoxGeometry(5.6, 2.2, 5.6, 0, 12.7, 0, 0x5c2b29, 1.0),
+    makeColoredWorldBoxGeometry(8.6, 0.65, 8.6, 0, 14.1, 0, 0x4a2e1b, 0.98),
+    makeColoredWorldBoxGeometry(5.8, 0.6, 5.8, 0, 14.7, 0, 0x6b4328, 1.02),
+    makeColoredWorldBoxGeometry(3.2, 0.55, 3.2, 0, 15.25, 0, 0xd9a423, 1.05),
+    ...([-4.4, 4.4] as const).flatMap((ex) =>
+      ([-4.4, 4.4] as const).map((ez) =>
+        makeColoredWorldBoxGeometry(1.2, 0.5, 1.2, ex, 14.55, ez, 0xfacc15, 1.07),
+      ),
+    ),
+    makeColoredWorldBoxGeometry(1.3, 1.2, 1.3, 0, 16.1, 0, 0xfacc15, 1.08),
+    makeColoredWorldBoxGeometry(0.65, 2.6, 0.65, 0, 17.9, 0, 0xfef08a, 1.1),
+
+    // Tall vertical striped yellow/white/gold banner/sail hanging from South-East yardarm
+    makeColoredWorldBoxGeometry(0.35, 0.35, 2.8, 6.2, 11.2, 7.9, 0x6b4328, 1.0),
+    makeColoredWorldBoxGeometry(2.6, 0.25, 0.25, 6.2, 11.2, 9.2, 0xd9a423, 1.05),
+    makeColoredWorldBoxGeometry(0.75, 7.4, 0.18, 5.35, 7.4, 9.2, 0xfacc15, 1.04),
+    makeColoredWorldBoxGeometry(0.75, 7.4, 0.18, 6.2, 7.4, 9.2, 0xf8fafc, 1.05),
+    makeColoredWorldBoxGeometry(0.75, 7.4, 0.18, 7.05, 7.4, 9.2, 0xd97706, 1.03),
+    makeColoredWorldBoxGeometry(2.5, 0.35, 0.24, 6.2, 5.4, 9.2, 0xd97706, 1.04),
   ];
-  const shrine3dGeo = mergeGeometries(shrineParts, false);
-  for (const g of shrineParts) g.dispose();
-  shrine3dGeo.computeBoundingSphere();
+  const pagoda3dGeo = mergeGeometries(pagodaParts, false);
+  for (const g of pagodaParts) g.dispose();
+  pagoda3dGeo.computeBoundingSphere();
+
+  // 2a. Sky-Ship Central Mast Wood & Crossbeam (warm oak + gold trim, pivot y=0 at deck)
+  const mastWoodParts = [
+    makeColoredWorldBoxGeometry(0.95, 9.6, 0.95, 0, 4.8, 0, 0x6e4726, 0.98), // main mast pole
+    makeColoredWorldBoxGeometry(1.85, 0.55, 1.85, 0, 7.3, 0, 0x8a5a32, 1.0), // crow's nest
+    makeColoredWorldBoxGeometry(8.2, 0.45, 0.45, 0, 7.85, 0.35, 0x5c3a21, 0.98), // upper crossbeam
+    makeColoredWorldBoxGeometry(6.8, 0.35, 0.35, 0, 3.35, 0.35, 0x5c3a21, 0.98), // lower boom
+    makeColoredWorldBoxGeometry(0.55, 1.3, 0.55, 0, 10.2, 0, 0xd9a423, 1.06), // gold finial
+  ];
+  const shipMastWood3dGeo = mergeGeometries(mastWoodParts, false);
+  for (const g of mastWoodParts) g.dispose();
+  shipMastWood3dGeo.computeBoundingSphere();
+
+  // 2b. Sky-Ship Blocky Team-Colored Sail & Pennant (white/bright vertex color tinted per-instance by team hex!)
+  const sailParts = [
+    makeColoredWorldBoxGeometry(7.2, 4.2, 0.32, 0, 5.65, 0.65, 0xffffff, 1.0), // billowing sail sheet
+    makeColoredWorldBoxGeometry(5.6, 3.4, 0.25, 0, 5.65, 0.88, 0xf1f5f9, 1.02), // wind curve bulge
+    makeColoredWorldBoxGeometry(2.1, 0.75, 0.16, 1.15, 9.95, 0, 0xffffff, 1.04), // masthead team pennant
+  ];
+  const shipMastSail3dGeo = mergeGeometries(sailParts, false);
+  for (const g of sailParts) g.dispose();
+  shipMastSail3dGeo.computeBoundingSphere();
+
+  // 3. Tall Layered Blocky Pine Tree (bark trunk + 4 conical evergreen tiers)
+  const pineParts = [
+    makeColoredWorldBoxGeometry(0.68, 3.2, 0.68, 0, 1.6, 0, 0x5c3a20, 0.96),
+    makeColoredWorldBoxGeometry(2.8, 0.95, 2.8, 0, 2.15, 0, 0x1f592a, 1.0),
+    makeColoredWorldBoxGeometry(2.25, 0.95, 2.25, 0, 3.1, 0, 0x2d7539, 1.02),
+    makeColoredWorldBoxGeometry(1.65, 0.95, 1.65, 0, 4.05, 0, 0x3b8f48, 1.03),
+    makeColoredWorldBoxGeometry(1.0, 0.85, 1.0, 0, 4.9, 0, 0x52ad5b, 1.05),
+    makeColoredWorldBoxGeometry(0.45, 0.45, 0.45, 0, 5.5, 0, 0x6ec974, 1.06),
+  ];
+  const pine3dGeo = mergeGeometries(pineParts, false);
+  for (const g of pineParts) g.dispose();
+  pine3dGeo.computeBoundingSphere();
+
+  // 4. Small Decorative Sky Crystal Cluster (slate base + angled crystal shards)
+  const crystalClusterParts = [
+    makeColoredWorldBoxGeometry(1.5, 0.5, 1.5, 0, 0.25, 0, 0x384254, 0.95),
+    makeColoredWorldBoxGeometry(0.55, 2.1, 0.55, 0, 1.4, 0, 0x22d3ee, 1.05),
+    makeColoredWorldBoxGeometry(0.42, 1.4, 0.42, -0.45, 0.95, 0.3, 0x67e8f9, 1.04),
+    makeColoredWorldBoxGeometry(0.4, 1.2, 0.4, 0.45, 0.85, -0.28, 0x34d399, 1.04),
+  ];
+  const crystal3dGeo = mergeGeometries(crystalClusterParts, false);
+  for (const g of crystalClusterParts) g.dispose();
+  crystal3dGeo.computeBoundingSphere();
 
   // 5. Single shared 2-triangle PlaneGeometry billboard (bottom-center pivot at y=0)
   const billboardGeo = new THREE.PlaneGeometry(1, 1);
@@ -353,19 +412,21 @@ export function buildArenaLandmarkAssets(): ArenaLandmarkAssets {
   const crystalMat = new THREE.MeshBasicMaterial({ vertexColors: true });
 
   return {
-    watchtower3dGeo,
-    tree3dGeo,
-    archway3dGeo,
-    shrine3dGeo,
+    pagoda3dGeo,
+    shipMastWood3dGeo,
+    shipMastSail3dGeo,
+    pine3dGeo,
+    crystal3dGeo,
     billboardGeo,
     shadowDecalGeo,
     crystalGeo,
     crystalMat,
     dispose: () => {
-      watchtower3dGeo.dispose();
-      tree3dGeo.dispose();
-      archway3dGeo.dispose();
-      shrine3dGeo.dispose();
+      pagoda3dGeo.dispose();
+      shipMastWood3dGeo.dispose();
+      shipMastSail3dGeo.dispose();
+      pine3dGeo.dispose();
+      crystal3dGeo.dispose();
       billboardGeo.dispose();
       shadowDecalGeo.dispose();
       crystalGeo.dispose();
