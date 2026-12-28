@@ -404,14 +404,18 @@ export class BedWarsEngine {
   private lastHoverX: number | null = null;
   private lastHoverY: number | null = null;
   private edgeTurnDir = 0; // -1 left, +1 right when mouse nears viewport edge without pointer lock
+  private lookSensitivity = 1.0;
 
-  // Loop
+  // Loop & lightweight FPS sampling (no extra rAF)
   private frameId = 0;
   private tickScheduled = false;
   private disposed = false;
   private lastTime = 0;
   private hudEmitAccum = 0;
   private titleAngle = 0.35;
+  private fpsFrames = 0;
+  private fpsLastSample = 0;
+  private currentFps = 0;
 
   private cleanupFns: Array<() => void> = [];
 
@@ -1351,6 +1355,15 @@ export class BedWarsEngine {
     this.emitHud();
   }
 
+  setLookSensitivity(mult: number) {
+    if (!Number.isFinite(mult)) return;
+    this.lookSensitivity = Math.min(2.5, Math.max(0.4, mult));
+  }
+
+  getFps(): number {
+    return this.currentFps;
+  }
+
   private isPlayerCrouching(): boolean {
     return (
       this.pCrouchToggled ||
@@ -1521,8 +1534,10 @@ export class BedWarsEngine {
     const canvas = this.renderer.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
+      if (e.target !== canvas) return;
       if (this.phase !== 'playing' || this.shopOpen) return;
       if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+        if (this.dragLookActive && this.lookPointerId !== null && this.lookPointerId !== e.pointerId) return;
         // Multi-touch safe drag-to-aim anywhere on the open screen
         this.lookPointerId = e.pointerId;
         this.lastDragX = e.clientX;
@@ -1557,6 +1572,13 @@ export class BedWarsEngine {
 
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerId === this.lookPointerId) {
+        try {
+          if (canvas.hasPointerCapture?.(e.pointerId)) {
+            canvas.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore release errors
+        }
         this.lookPointerId = null;
         this.dragLookActive = false;
       }
@@ -1582,14 +1604,14 @@ export class BedWarsEngine {
           const dy = e.clientY - this.lastDragY;
           this.lastDragX = e.clientX;
           this.lastDragY = e.clientY;
-          const tSens = 0.0062;
+          const tSens = 0.0062 * this.lookSensitivity;
           this.pYaw -= dx * tSens;
           this.pPitch = THREE.MathUtils.clamp(this.pPitch - dy * tSens, -1.45, 1.45);
         }
         return;
       }
 
-      const sens = 0.0034;
+      const sens = 0.0034 * this.lookSensitivity;
       if (this.pointerLocked) {
         if (e.movementX !== 0 || e.movementY !== 0) {
           this.pYaw -= e.movementX * sens;
@@ -3449,6 +3471,14 @@ export class BedWarsEngine {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
     const nowSec = now / 1000;
+    this.fpsFrames += 1;
+    if (this.fpsLastSample === 0) {
+      this.fpsLastSample = now;
+    } else if (now - this.fpsLastSample >= 500) {
+      this.currentFps = Math.round((this.fpsFrames * 1000) / (now - this.fpsLastSample));
+      this.fpsFrames = 0;
+      this.fpsLastSample = now;
+    }
 
     // Gentle instanced cloud drift & spinning shrine crystals
     for (let i = 0; i < this.cloudData.length; i++) {

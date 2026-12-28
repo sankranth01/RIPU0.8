@@ -19,6 +19,18 @@ export default function App() {
     });
     engineRef.current = engine;
 
+    try {
+      const raw = localStorage.getItem('hud_settings_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sensitivity?: unknown };
+        if (typeof parsed.sensitivity === 'number' && Number.isFinite(parsed.sensitivity)) {
+          engine.setLookSensitivity(parsed.sensitivity);
+        }
+      }
+    } catch {
+      // ignore invalid stored HUD settings
+    }
+
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       engine.startGame(params.get('mode') === 'solo' ? 'solo' : 'squad');
@@ -97,6 +109,8 @@ export default function App() {
   const handleSecondary = () => engineRef.current?.triggerSecondaryAction();
   const handleToggleCrouch = () => engineRef.current?.toggleCrouch();
   const handlePlaceHold = (down: boolean) => engineRef.current?.setPlaceHeld(down);
+  const handleSensitivityChange = (mult: number) => engineRef.current?.setLookSensitivity(mult);
+  const handleGetFps = () => engineRef.current?.getFps() ?? 0;
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-sky-500">
@@ -137,6 +151,8 @@ export default function App() {
           onSecondary={handleSecondary}
           onToggleCrouch={handleToggleCrouch}
           onPlaceHold={handlePlaceHold}
+          onSensitivityChange={handleSensitivityChange}
+          onGetFps={handleGetFps}
         />
       )}
     </main>
