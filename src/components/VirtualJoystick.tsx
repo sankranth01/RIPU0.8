@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 interface VirtualJoystickProps {
-  onVirtualKey: (code: string, down: boolean) => void;
+  onMove?: (x: number, y: number) => void;
+  onVirtualKey?: (code: string, down: boolean) => void;
   scale?: number;
   opacity?: number;
 }
@@ -9,17 +10,22 @@ interface VirtualJoystickProps {
 const OUTER_SIZE = 130;
 const KNOB_SIZE = 54;
 const MAX_TRAVEL = (OUTER_SIZE - KNOB_SIZE) / 2; // 38px
-const DEADZONE = 10;
-
+const DEADZONE = 8;
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'] as const;
 
 export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
+  onMove,
   onVirtualKey,
   scale = 1,
-  opacity = 0.85,
+  opacity = 1,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
+  const onMoveRef = useRef(onMove);
+  const onVirtualKeyRef = useRef(onVirtualKey);
+  onMoveRef.current = onMove;
+  onVirtualKeyRef.current = onVirtualKey;
+
   const pressedRef = useRef<Record<string, boolean>>({
     KeyW: false,
     KeyA: false,
@@ -30,35 +36,38 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
   const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [active, setActive] = useState(false);
 
-  const syncKeys = useCallback(
-    (dx: number, dy: number) => {
-      const next: Record<string, boolean> = {
-        KeyW: dy < -DEADZONE,
-        KeyS: dy > DEADZONE,
-        KeyA: dx < -DEADZONE,
-        KeyD: dx > DEADZONE,
-      };
-      for (const code of MOVE_KEYS) {
-        if (pressedRef.current[code] !== next[code]) {
-          pressedRef.current[code] = next[code];
-          onVirtualKey(code, next[code]);
-        }
+  const syncKeys = useCallback((dx: number, dy: number) => {
+    const keyFn = onVirtualKeyRef.current;
+    if (!keyFn) return;
+    const next: Record<string, boolean> = {
+      KeyW: dy < -DEADZONE,
+      KeyS: dy > DEADZONE,
+      KeyA: dx < -DEADZONE,
+      KeyD: dx > DEADZONE,
+    };
+    for (const code of MOVE_KEYS) {
+      if (pressedRef.current[code] !== next[code]) {
+        pressedRef.current[code] = next[code];
+        keyFn(code, next[code]);
       }
-    },
-    [onVirtualKey],
-  );
+    }
+  }, []);
 
   const releaseAll = useCallback(() => {
     pointerIdRef.current = null;
     setActive(false);
     setOffset({ x: 0, y: 0 });
-    for (const code of MOVE_KEYS) {
-      if (pressedRef.current[code]) {
-        pressedRef.current[code] = false;
-        onVirtualKey(code, false);
+    onMoveRef.current?.(0, 0);
+    const keyFn = onVirtualKeyRef.current;
+    if (keyFn) {
+      for (const code of MOVE_KEYS) {
+        if (pressedRef.current[code]) {
+          pressedRef.current[code] = false;
+          keyFn(code, false);
+        }
       }
     }
-  }, [onVirtualKey]);
+  }, []);
 
   const updateFromClient = useCallback(
     (clientX: number, clientY: number) => {
@@ -77,38 +86,38 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
         dy *= s;
       }
       setOffset({ x: dx, y: dy });
+      if (dist < DEADZONE) {
+        onMoveRef.current?.(0, 0);
+      } else {
+        onMoveRef.current?.(dx / MAX_TRAVEL, -dy / MAX_TRAVEL);
+      }
       syncKeys(dx, dy);
     },
     [syncKeys],
   );
 
   useEffect(() => {
-    const onGlobalPointerUp = (e: PointerEvent) => {
+    const onGlobalEnd = (e: PointerEvent) => {
       if (pointerIdRef.current !== null && e.pointerId === pointerIdRef.current) {
         releaseAll();
       }
     };
-    const onWindowBlur = () => releaseAll();
-    window.addEventListener('pointerup', onGlobalPointerUp);
-    window.addEventListener('pointercancel', onGlobalPointerUp);
-    window.addEventListener('blur', onWindowBlur);
+    const onBlur = () => releaseAll();
+    window.addEventListener('pointerup', onGlobalEnd);
+    window.addEventListener('pointercancel', onGlobalEnd);
+    window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('pointerup', onGlobalPointerUp);
-      window.removeEventListener('pointercancel', onGlobalPointerUp);
-      window.removeEventListener('blur', onWindowBlur);
-      for (const code of MOVE_KEYS) {
-        if (pressedRef.current[code]) {
-          pressedRef.current[code] = false;
-          onVirtualKey(code, false);
-        }
-      }
+      window.removeEventListener('pointerup', onGlobalEnd);
+      window.removeEventListener('pointercancel', onGlobalEnd);
+      window.removeEventListener('blur', onBlur);
+      releaseAll();
     };
-  }, [onVirtualKey, releaseAll]);
+  }, [releaseAll]);
 
   return (
     <div
       style={{
-        transform: `scale(${scale})`,
+        transform: scale !== 1 ? `scale(${scale})` : undefined,
         transformOrigin: 'bottom left',
         opacity,
       }}
@@ -164,44 +173,26 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
         onTouchStart={(e) => e.stopPropagation()}
         onTouchMove={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.preventDefault()}
-        className={`relative pointer-events-auto touch-none select-none rounded-full flex items-center justify-center shrink-0 transition-colors ${
-          active
-            ? 'bg-slate-950/60 border-2 border-white/80 shadow-[0_0_20px_rgba(255,255,255,0.22),inset_0_0_16px_rgba(15,23,42,0.85)]'
-            : 'bg-slate-950/42 border-2 border-white/40 shadow-[0_6px_18px_rgba(2,6,23,0.48),inset_0_0_14px_rgba(15,23,42,0.7)]'
+        className={`relative pointer-events-auto touch-none select-none rounded-full flex items-center justify-center shrink-0 border-2 ${
+          active ? 'bg-slate-950/60 border-white/80' : 'bg-slate-950/40 border-white/40'
         }`}
         style={{
           width: OUTER_SIZE,
           height: OUTER_SIZE,
         }}
       >
-        {/* Subtle inner guide ring & cardinal markers */}
-        <div className="absolute inset-4 rounded-full border border-white/15 pointer-events-none" />
-        <span className="absolute top-2.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-white/55 pointer-events-none" />
-        <span className="absolute bottom-2.5 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-white/40 pointer-events-none" />
-        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/40 pointer-events-none" />
-        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full bg-white/40 pointer-events-none" />
-
-        {/* Inner movable knob (54px) */}
         <div
           data-testid="virtual-joystick-knob"
-          className={`rounded-full pointer-events-none flex items-center justify-center border-2 ${
-            active
-              ? 'bg-white/90 border-white shadow-[0_0_14px_rgba(255,255,255,0.55)]'
-              : 'bg-slate-200/75 border-white/85 shadow-[0_4px_12px_rgba(0,0,0,0.55)]'
+          className={`rounded-full pointer-events-none border-2 ${
+            active ? 'bg-white/90 border-white' : 'bg-slate-200/75 border-white/85'
           }`}
           style={{
             width: KNOB_SIZE,
             height: KNOB_SIZE,
             transform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
-            transition: active ? 'none' : 'transform 130ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transition: active ? 'none' : 'transform 120ms ease-out',
           }}
-        >
-          <div
-            className={`w-4 h-4 rounded-full border ${
-              active ? 'bg-slate-800/35 border-slate-700/45' : 'bg-slate-900/20 border-white/75'
-            }`}
-          />
-        </div>
+        />
       </div>
     </div>
   );
