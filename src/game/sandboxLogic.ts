@@ -5,10 +5,11 @@ export const PHYSICS = {
   jumpVel: 9.2,
   gravity: 28,
   airControl: 0.72,
-  meleeReach: 4.0,
+  meleeReach: 3.0,
   meleeDamage: 5,
   meleeCooldown: 0.36,
   meleeMinDot: 0.25,
+  aimAssistMaxRad: (2.5 * Math.PI) / 180,
   kbHorizontal: 7.4,
   kbVertical: 4.1,
   sprintKbMult: 1.3,
@@ -16,12 +17,13 @@ export const PHYSICS = {
   maxHp: 20,
   spawnBlocks: 64,
   placeReach: 4.5,
+  placeRepeatInterval: 0.18,
   bridgeCooldown: 0.16,
   hitFlashDuration: 0.14,
   hitmarkerDuration: 0.16,
   voidY: -12,
   respawnDelay: 2.0,
-  fighterHalfW: 0.35,
+  fighterHalfW: 0.3,
   fighterHeight: 1.8,
   crouchHeight: 1.35,
   stepHeight: 1.01,
@@ -131,11 +133,18 @@ export class ArenaWorld {
     return this.staticBlocks.has(k) || this.placedBlocks.has(k);
   }
 
+  isInBounds(x: number, y: number, z: number): boolean {
+    const bx = Math.floor(x);
+    const by = Math.floor(y);
+    const bz = Math.floor(z);
+    return by >= -6 && by <= 20 && Math.abs(bx) <= 32 && Math.abs(bz) <= 32;
+  }
+
   placeBlock(x: number, y: number, z: number): boolean {
     const bx = Math.floor(x);
     const by = Math.floor(y);
     const bz = Math.floor(z);
-    if (by < -6 || by > 20 || Math.abs(bx) > 32 || Math.abs(bz) > 32) return false;
+    if (!this.isInBounds(bx, by, bz)) return false;
     const k = this.key(bx, by, bz);
     if (this.staticBlocks.has(k) || this.placedBlocks.has(k)) return false;
     this.placedBlocks.set(k, { x: bx, y: by, z: bz });
@@ -653,40 +662,169 @@ export function resolveFighterCollision(a: FighterState, b: FighterState): void 
   }
 }
 
+export function rayIntersectsFighterAABB(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  f: FighterState,
+  maxDist: number,
+): number {
+  if (!f.alive) return -1;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) return -1;
+  const rx = dx / len;
+  const ry = dy / len;
+  const rz = dz / len;
+
+  const minX = f.x - PHYSICS.fighterHalfW;
+  const maxX = f.x + PHYSICS.fighterHalfW;
+  const minY = f.y;
+  const maxY = f.y + getFighterHeight(f);
+  const minZ = f.z - PHYSICS.fighterHalfW;
+  const maxZ = f.z + PHYSICS.fighterHalfW;
+
+  let tMin = 0;
+  let tMax = maxDist;
+
+  if (Math.abs(rx) < 1e-8) {
+    if (ox < minX || ox > maxX) return -1;
+  } else {
+    const inv = 1 / rx;
+    let t1 = (minX - ox) * inv;
+    let t2 = (maxX - ox) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return -1;
+  }
+
+  if (Math.abs(ry) < 1e-8) {
+    if (oy < minY || oy > maxY) return -1;
+  } else {
+    const inv = 1 / ry;
+    let t1 = (minY - oy) * inv;
+    let t2 = (maxY - oy) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return -1;
+  }
+
+  if (Math.abs(rz) < 1e-8) {
+    if (oz < minZ || oz > maxZ) return -1;
+  } else {
+    const inv = 1 / rz;
+    let t1 = (minZ - oz) * inv;
+    let t2 = (maxZ - oz) * inv;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return -1;
+  }
+
+  return tMin >= 0 && tMin <= maxDist ? tMin : -1;
+}
+
 export interface MeleeResult {
   hit: boolean;
   killed: boolean;
   sprintCrit: boolean;
+  aimAssisted: boolean;
 }
 
-export function tryMeleeAttack(attacker: FighterState, victim: FighterState): MeleeResult {
+export function tryMeleeRayAttack(
+  world: ArenaWorld,
+  attacker: FighterState,
+  victim: FighterState,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  allowAimAssist: boolean,
+  scratchHit: VoxelRayHit,
+): MeleeResult {
   if (!attacker.alive || !victim.alive || attacker.attackCooldown > 0) {
-    return { hit: false, killed: false, sprintCrit: false };
+    return { hit: false, killed: false, sprintCrit: false, aimAssisted: false };
   }
 
   attacker.attackCooldown = PHYSICS.meleeCooldown;
 
-  const dx = victim.x - attacker.x;
-  const dz = victim.z - attacker.z;
-  const dy = Math.abs(victim.y - attacker.y);
-  const dist = Math.hypot(dx, dz);
-
-  if (dist > PHYSICS.meleeReach || dy > 2.4) {
-    return { hit: false, killed: false, sprintCrit: false };
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) {
+    return { hit: false, killed: false, sprintCrit: false, aimAssisted: false };
   }
+  const rx = dx / len;
+  const ry = dy / len;
+  const rz = dz / len;
 
-  let dirX = -Math.sin(attacker.yaw);
-  let dirZ = -Math.cos(attacker.yaw);
-  if (dist > 0.001) {
-    const nx = dx / dist;
-    const nz = dz / dist;
-    const dot = nx * dirX + nz * dirZ;
-    if (dot < PHYSICS.meleeMinDot) {
-      return { hit: false, killed: false, sprintCrit: false };
+  const entityDist = rayIntersectsFighterAABB(ox, oy, oz, rx, ry, rz, victim, PHYSICS.meleeReach);
+  const blkHit = world.raycastVoxel(ox, oy, oz, rx, ry, rz, PHYSICS.meleeReach, scratchHit);
+  const blkDist = blkHit ? scratchHit.dist : Infinity;
+
+  let hitOk = entityDist >= 0 && entityDist <= blkDist;
+  let aimAssisted = false;
+
+  if (!hitOk && allowAimAssist) {
+    const h = getFighterHeight(victim);
+    const cx = victim.x - ox;
+    const cy = victim.y + h * 0.5 - oy;
+    const cz = victim.z - oz;
+    const proj = Math.max(0, Math.min(PHYSICS.meleeReach, cx * rx + cy * ry + cz * rz));
+    const px = ox + rx * proj;
+    const py = oy + ry * proj;
+    const pz = oz + rz * proj;
+
+    const candX = Math.max(victim.x - PHYSICS.fighterHalfW, Math.min(victim.x + PHYSICS.fighterHalfW, px));
+    const candY = Math.max(victim.y, Math.min(victim.y + h, py));
+    const candZ = Math.max(victim.z - PHYSICS.fighterHalfW, Math.min(victim.z + PHYSICS.fighterHalfW, pz));
+
+    const vx = candX - ox;
+    const vy = candY - oy;
+    const vz = candZ - oz;
+    const vLen = Math.hypot(vx, vy, vz);
+    if (vLen > 0.001 && vLen <= PHYSICS.meleeReach) {
+      const sx = vx / vLen;
+      const sy = vy / vLen;
+      const sz = vz / vLen;
+      const cosAngle = sx * rx + sy * ry + sz * rz;
+      if (cosAngle >= Math.cos(PHYSICS.aimAssistMaxRad)) {
+        const snapEntDist = rayIntersectsFighterAABB(ox, oy, oz, sx, sy, sz, victim, PHYSICS.meleeReach);
+        const snapBlkHit = world.raycastVoxel(ox, oy, oz, sx, sy, sz, PHYSICS.meleeReach, scratchHit);
+        const snapBlkDist = snapBlkHit ? scratchHit.dist : Infinity;
+        if (snapEntDist >= 0 && snapEntDist <= snapBlkDist) {
+          hitOk = true;
+          aimAssisted = true;
+        }
+      }
     }
-    dirX = nx;
-    dirZ = nz;
   }
+
+  if (!hitOk) {
+    return { hit: false, killed: false, sprintCrit: false, aimAssisted: false };
+  }
+
+  const hdx = victim.x - attacker.x;
+  const hdz = victim.z - attacker.z;
+  const hDist = Math.hypot(hdx, hdz);
+  const dirX = hDist > 0.001 ? hdx / hDist : -Math.sin(attacker.yaw);
+  const dirZ = hDist > 0.001 ? hdz / hDist : -Math.cos(attacker.yaw);
 
   const sprintCrit = attacker.sprinting && attacker.sprintHitReady;
   if (sprintCrit) attacker.sprintHitReady = false;
@@ -704,10 +842,186 @@ export function tryMeleeAttack(attacker: FighterState, victim: FighterState): Me
 
   if (victim.hp <= 0) {
     killFighter(victim);
-    return { hit: true, killed: true, sprintCrit };
+    return { hit: true, killed: true, sprintCrit, aimAssisted };
   }
 
-  return { hit: true, killed: false, sprintCrit };
+  return { hit: true, killed: false, sprintCrit, aimAssisted };
+}
+
+export interface PlacementTarget {
+  valid: boolean;
+  px: number;
+  py: number;
+  pz: number;
+  rayEndX: number;
+  rayEndY: number;
+  rayEndZ: number;
+  dirX: number;
+  dirY: number;
+  dirZ: number;
+  hitBlock: boolean;
+  snappedBridge: boolean;
+}
+
+export function createPlacementTarget(): PlacementTarget {
+  return {
+    valid: false,
+    px: 0,
+    py: 0,
+    pz: 0,
+    rayEndX: 0,
+    rayEndY: 0,
+    rayEndZ: 0,
+    dirX: 0,
+    dirY: 0,
+    dirZ: -1,
+    hitBlock: false,
+    snappedBridge: false,
+  };
+}
+
+function trySnapBridgeSupportRay(
+  world: ArenaWorld,
+  actor: FighterState,
+  ox: number,
+  oy: number,
+  oz: number,
+  moveForward: number,
+  out: PlacementTarget,
+): boolean {
+  if (!actor.alive || !actor.onGround) return false;
+  if (!actor.crouching && moveForward >= -0.15) return false;
+
+  const floorY = Math.floor(actor.y + 0.01) - 1;
+  const backX = Math.sin(actor.yaw);
+  const backZ = Math.cos(actor.yaw);
+
+  const ux = Math.floor(actor.x);
+  const uz = Math.floor(actor.z);
+
+  const stepPrimaryX = Math.abs(backX) >= Math.abs(backZ) ? (backX >= 0 ? 1 : -1) : 0;
+  const stepPrimaryZ = Math.abs(backX) >= Math.abs(backZ) ? 0 : (backZ >= 0 ? 1 : -1);
+  const stepSecX = stepPrimaryX === 0 ? (backX >= 0 ? 1 : -1) : 0;
+  const stepSecZ = stepPrimaryZ === 0 ? (backZ >= 0 ? 1 : -1) : 0;
+
+  let sx = 0;
+  let sz = 0;
+  let nx = 0;
+  let nz = 0;
+  let found = false;
+
+  const tryPair = (candSx: number, candSz: number, candNx: number, candNz: number): boolean => {
+    if (!world.isSolid(candSx, floorY, candSz)) return false;
+    if (world.isSolid(candSx + candNx, floorY, candSz + candNz)) return false;
+    const faceX = candSx + 0.5 + candNx * 0.5;
+    const faceZ = candSz + 0.5 + candNz * 0.5;
+    // Eye must be on the open air side of the support face so the DDA ray enters through that face
+    const sideDot = (ox - faceX) * candNx + (oz - faceZ) * candNz;
+    if (sideDot <= 0.005) return false;
+    sx = candSx;
+    sz = candSz;
+    nx = candNx;
+    nz = candNz;
+    return true;
+  };
+
+  if (!world.isSolid(ux, floorY, uz)) {
+    // Actor center is already over the air cell; check behind-adjacent support block
+    found =
+      tryPair(ux - stepPrimaryX, uz - stepPrimaryZ, stepPrimaryX, stepPrimaryZ) ||
+      tryPair(ux - stepSecX, uz - stepSecZ, stepSecX, stepSecZ) ||
+      tryPair(ux + stepPrimaryX, uz + stepPrimaryZ, -stepPrimaryX, -stepPrimaryZ) ||
+      tryPair(ux + stepSecX, uz + stepSecZ, -stepSecX, -stepSecZ);
+  } else {
+    // Actor center is still over solid block; check if adjacent backward cell is air
+    found =
+      tryPair(ux, uz, stepPrimaryX, stepPrimaryZ) ||
+      tryPair(ux, uz, stepSecX, stepSecZ);
+  }
+
+  if (!found) return false;
+
+  const aimX = Math.max(sx + 0.15, Math.min(sx + 0.85, ox)) * (1 - Math.abs(nx)) + (sx + 0.5 + nx * 0.45) * Math.abs(nx);
+  const aimY = floorY + 0.35;
+  const aimZ = Math.max(sz + 0.15, Math.min(sz + 0.85, oz)) * (1 - Math.abs(nz)) + (sz + 0.5 + nz * 0.45) * Math.abs(nz);
+
+  const rx = aimX - ox;
+  const ry = aimY - oy;
+  const rz = aimZ - oz;
+  const len = Math.hypot(rx, ry, rz);
+  if (len < 1e-6 || len > PHYSICS.placeReach) return false;
+
+  out.dirX = rx / len;
+  out.dirY = ry / len;
+  out.dirZ = rz / len;
+  return true;
+}
+
+export function resolvePlacementTarget(
+  world: ArenaWorld,
+  actor: FighterState,
+  other: FighterState,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  moveForward: number,
+  scratchHit: VoxelRayHit,
+  out: PlacementTarget,
+): PlacementTarget {
+  out.valid = false;
+  out.hitBlock = false;
+  out.snappedBridge = false;
+
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) {
+    out.dirX = 0;
+    out.dirY = 0;
+    out.dirZ = -1;
+    out.rayEndX = ox;
+    out.rayEndY = oy;
+    out.rayEndZ = oz;
+    return out;
+  }
+
+  out.dirX = dx / len;
+  out.dirY = dy / len;
+  out.dirZ = dz / len;
+
+  if (trySnapBridgeSupportRay(world, actor, ox, oy, oz, moveForward, out)) {
+    out.snappedBridge = true;
+  }
+
+  const hit = world.raycastVoxel(ox, oy, oz, out.dirX, out.dirY, out.dirZ, PHYSICS.placeReach, scratchHit);
+  if (!hit) {
+    out.rayEndX = ox + out.dirX * PHYSICS.placeReach;
+    out.rayEndY = oy + out.dirY * PHYSICS.placeReach;
+    out.rayEndZ = oz + out.dirZ * PHYSICS.placeReach;
+    return out;
+  }
+
+  out.hitBlock = true;
+  out.rayEndX = ox + out.dirX * scratchHit.dist;
+  out.rayEndY = oy + out.dirY * scratchHit.dist;
+  out.rayEndZ = oz + out.dirZ * scratchHit.dist;
+
+  const px = scratchHit.bx + scratchHit.nx;
+  const py = scratchHit.by + scratchHit.ny;
+  const pz = scratchHit.bz + scratchHit.nz;
+  out.px = px;
+  out.py = py;
+  out.pz = pz;
+
+  if (!actor.alive || actor.blocks <= 0) return out;
+  if (!world.isInBounds(px, py, pz)) return out;
+  if (world.isSolid(px, py, pz)) return out;
+  if (fighterIntersectsVoxel(actor, px, py, pz)) return out;
+  if (other.alive && fighterIntersectsVoxel(other, px, py, pz)) return out;
+
+  out.valid = true;
+  return out;
 }
 
 export function tryRaycastPlaceBlock(
@@ -721,17 +1035,15 @@ export function tryRaycastPlaceBlock(
   dy: number,
   dz: number,
   scratchHit: VoxelRayHit,
+  moveForward = 0,
+  scratchTarget?: PlacementTarget,
 ): VoxelCoord | null {
-  if (!actor.alive || actor.blocks <= 0) return null;
-  if (!world.raycastVoxel(ox, oy, oz, dx, dy, dz, PHYSICS.placeReach, scratchHit)) return null;
-  const px = scratchHit.bx + scratchHit.nx;
-  const py = scratchHit.by + scratchHit.ny;
-  const pz = scratchHit.bz + scratchHit.nz;
-  if (fighterIntersectsVoxel(actor, px, py, pz)) return null;
-  if (other.alive && fighterIntersectsVoxel(other, px, py, pz)) return null;
-  if (!world.placeBlock(px, py, pz)) return null;
+  const target = scratchTarget ?? createPlacementTarget();
+  resolvePlacementTarget(world, actor, other, ox, oy, oz, dx, dy, dz, moveForward, scratchHit, target);
+  if (!target.valid) return null;
+  if (!world.placeBlock(target.px, target.py, target.pz)) return null;
   actor.blocks -= 1;
-  return { x: px, y: py, z: pz };
+  return { x: target.px, y: target.py, z: target.pz };
 }
 
 export function tryRaycastBreakBlock(
@@ -749,6 +1061,7 @@ export function tryRaycastBreakBlock(
   if (!world.raycastVoxel(ox, oy, oz, dx, dy, dz, PHYSICS.placeReach, scratchHit)) return null;
   if (!world.isPlaced(scratchHit.bx, scratchHit.by, scratchHit.bz)) return null;
   if (!world.removeBlock(scratchHit.bx, scratchHit.by, scratchHit.bz)) return null;
+  actor.blocks += 1;
   return { x: scratchHit.bx, y: scratchHit.by, z: scratchHit.bz };
 }
 
@@ -1263,7 +1576,11 @@ export function stepBotAI(
       if (nextRand(rt) < BOT.whiffChance) {
         bot.attackCooldown = PHYSICS.meleeCooldown;
       } else {
-        const res = tryMeleeAttack(bot, player);
+        const eyeY = bot.y + (bot.crouching ? 1.12 : 1.56);
+        const rdx = -Math.sin(bot.yaw);
+        const rdz = -Math.cos(bot.yaw);
+        const rdy = (player.y + getFighterHeight(player) * 0.5 - eyeY) / Math.max(0.4, dist);
+        const res = tryMeleeRayAttack(world, bot, player, bot.x, eyeY, bot.z, rdx, rdy, rdz, false, rt.rayScratch);
         if (res.hit) {
           hitPlayer = true;
           killedPlayer = res.killed;

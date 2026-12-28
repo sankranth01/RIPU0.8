@@ -8,13 +8,16 @@ import {
   PHYSICS,
   createBotRuntime,
   createFighter,
+  createPlacementTarget,
   createRayHit,
   getFighterHeight,
+  rayIntersectsFighterAABB,
   resetFighter,
   resolveFighterCollision,
+  resolvePlacementTarget,
   stepBotAI,
   stepFighter,
-  tryMeleeAttack,
+  tryMeleeRayAttack,
   tryRaycastBreakBlock,
   tryRaycastPlaceBlock,
 } from './sandboxLogic';
@@ -282,6 +285,12 @@ export class BedWarsEngine {
   private botHitboxMat: THREE.LineBasicMaterial;
   private playerHitboxLine: THREE.LineSegments;
   private botHitboxLine: THREE.LineSegments;
+  private ghostMat: THREE.MeshBasicMaterial;
+  private ghostMesh: THREE.Mesh;
+  private placementRayGeo: THREE.BufferGeometry;
+  private placementRayPositions: Float32Array;
+  private placementRayMat: THREE.LineBasicMaterial;
+  private placementRayLine: THREE.LineSegments;
 
   private player = createFighter('player', PLAYER_SPAWN);
   private bot = createFighter('bot', BOT_SPAWN);
@@ -290,8 +299,13 @@ export class BedWarsEngine {
 
   // Reusable zero-allocation scratch objects
   private _tmpMatrix = new THREE.Matrix4();
+  private _rayOrigin = new THREE.Vector3();
   private _rayDir = new THREE.Vector3();
+  private _camDir = new THREE.Vector3();
+  private _camTarget = new THREE.Vector3();
   private _rayHit = createRayHit();
+  private _camRayHit = createRayHit();
+  private _placeTarget = createPlacementTarget();
 
   // Camera & animation state
   private camPitch = 0.28;
@@ -319,11 +333,15 @@ export class BedWarsEngine {
   private keys = new Set<string>();
   private joyX = 0;
   private joyY = 0;
+  private currentMoveForward = 0;
   private virtualJump = false;
   private sprintToggled = false;
   private virtualSprintHeld = false;
   private crouchToggled = false;
   private virtualCrouchHeld = false;
+  private placeHeld = false;
+  private placeRepeatTimer = 0;
+  private lastInputWasTouch = false;
   private dragLookActive = false;
   private lookPointerId: number | null = null;
   private lastDragX = 0;
@@ -472,6 +490,30 @@ export class BedWarsEngine {
     this.playerRig.root.add(this.playerHitboxLine);
     this.botRig.root.add(this.botHitboxLine);
 
+    this.ghostMat = new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.ghostMesh = new THREE.Mesh(this.placedGeo, this.ghostMat);
+    this.ghostMesh.scale.setScalar(1.004);
+    this.ghostMesh.renderOrder = 2;
+    this.ghostMesh.visible = false;
+    this.scene.add(this.ghostMesh);
+
+    this.placementRayPositions = new Float32Array(6);
+    this.placementRayGeo = new THREE.BufferGeometry();
+    this.placementRayGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(this.placementRayPositions, 3),
+    );
+    this.placementRayMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
+    this.placementRayLine = new THREE.LineSegments(this.placementRayGeo, this.placementRayMat);
+    this.placementRayLine.frustumCulled = false;
+    this.placementRayLine.visible = false;
+    this.scene.add(this.placementRayLine);
+
     this.applySettings(this.settings);
     this.syncPlacedBlocksMesh();
     this.syncVisuals(0);
@@ -505,9 +547,12 @@ export class BedWarsEngine {
       this.keys.clear();
       this.joyX = 0;
       this.joyY = 0;
+      this.currentMoveForward = 0;
       this.virtualJump = false;
       this.virtualSprintHeld = false;
       this.virtualCrouchHeld = false;
+      this.placeHeld = false;
+      this.placeRepeatTimer = 0;
       this.dragLookActive = false;
       this.lookPointerId = null;
     }
@@ -516,13 +561,18 @@ export class BedWarsEngine {
   setJoystickMove(x: number, y: number): void {
     this.joyX = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
     this.joyY = Number.isFinite(y) ? Math.max(-1, Math.min(1, y)) : 0;
+    if (Math.abs(this.joyX) > 0.01 || Math.abs(this.joyY) > 0.01) {
+      this.lastInputWasTouch = true;
+    }
   }
 
   setVirtualJump(down: boolean): void {
     this.virtualJump = down;
+    if (down) this.lastInputWasTouch = true;
   }
 
   setVirtualSprint(down: boolean): void {
+    if (down) this.lastInputWasTouch = true;
     if (this.settings.controls.sprintMode === 'toggle') {
       if (down) {
         this.sprintToggled = !this.sprintToggled;
@@ -534,6 +584,7 @@ export class BedWarsEngine {
   }
 
   setVirtualCrouch(down: boolean): void {
+    if (down) this.lastInputWasTouch = true;
     if (this.settings.controls.crouchMode === 'toggle') {
       if (down) {
         this.crouchToggled = !this.crouchToggled;
@@ -544,6 +595,80 @@ export class BedWarsEngine {
     }
   }
 
+  setVirtualPlace(down: boolean): void {
+    if (down) {
+      this.lastInputWasTouch = true;
+      if (!this.placeHeld) {
+        this.placeHeld = true;
+        this.placeRepeatTimer = PHYSICS.placeRepeatInterval;
+        this.triggerPlaceBlock();
+      }
+    } else {
+      this.placeHeld = false;
+      this.placeRepeatTimer = 0;
+    }
+  }
+
+  private computeEyeCrosshairRay(outOrigin: THREE.Vector3, outDir: THREE.Vector3): void {
+    this.camera.updateMatrixWorld();
+    const isFirst = this.settings.camera.perspective === 'first';
+    if (isFirst) {
+      outOrigin.copy(this.camera.position);
+      this.camera.getWorldDirection(outDir);
+      return;
+    }
+
+    outOrigin.set(this.player.x, this.player.y + this.eyeOffsetY, this.player.z);
+    const camPos = this.camera.position;
+    this.camera.getWorldDirection(this._camDir);
+
+    const minT = Math.max(
+      0,
+      Math.hypot(outOrigin.x - camPos.x, outOrigin.y - camPos.y, outOrigin.z - camPos.z) - 0.25,
+    );
+    const sx = camPos.x + this._camDir.x * minT;
+    const sy = camPos.y + this._camDir.y * minT;
+    const sz = camPos.z + this._camDir.z * minT;
+
+    const maxCrossDist = 12;
+    const blkHit = this.world.raycastVoxel(
+      sx,
+      sy,
+      sz,
+      this._camDir.x,
+      this._camDir.y,
+      this._camDir.z,
+      maxCrossDist,
+      this._camRayHit,
+    );
+    const blkDist = blkHit ? this._camRayHit.dist : Infinity;
+    const botDist = rayIntersectsFighterAABB(
+      sx,
+      sy,
+      sz,
+      this._camDir.x,
+      this._camDir.y,
+      this._camDir.z,
+      this.bot,
+      maxCrossDist,
+    );
+    const entDist = botDist >= 0 ? botDist : Infinity;
+    const hitDist = Math.min(blkDist, entDist);
+    const targetDist = Number.isFinite(hitDist) ? hitDist : maxCrossDist;
+
+    this._camTarget.set(
+      sx + this._camDir.x * targetDist,
+      sy + this._camDir.y * targetDist,
+      sz + this._camDir.z * targetDist,
+    );
+    outDir.subVectors(this._camTarget, outOrigin);
+    if (outDir.lengthSq() < 1e-6 || outDir.dot(this._camDir) <= 0.05) {
+      outDir.copy(this._camDir);
+    } else {
+      outDir.normalize();
+    }
+  }
+
   triggerAttack(): void {
     if (this.modalOpen || !this.player.alive || this.player.attackCooldown > 0) return;
     this.swingDuration = 0.24;
@@ -551,7 +676,20 @@ export class BedWarsEngine {
 
     if (this.settings.audio.combatSfx) sfx.playSwing();
 
-    const res = tryMeleeAttack(this.player, this.bot);
+    this.computeEyeCrosshairRay(this._rayOrigin, this._rayDir);
+    const res = tryMeleeRayAttack(
+      this.world,
+      this.player,
+      this.bot,
+      this._rayOrigin.x,
+      this._rayOrigin.y,
+      this._rayOrigin.z,
+      this._rayDir.x,
+      this._rayDir.y,
+      this._rayDir.z,
+      this.lastInputWasTouch,
+      this._rayHit,
+    );
     if (res.hit) {
       this.hitMarkerTimer = PHYSICS.hitmarkerDuration;
       this.botFlinch = 1.0;
@@ -566,28 +704,42 @@ export class BedWarsEngine {
         }
       }
       this.emitSnapshot(true);
+    } else {
+      const broken = tryRaycastBreakBlock(
+        this.world,
+        this.player,
+        this._rayOrigin.x,
+        this._rayOrigin.y,
+        this._rayOrigin.z,
+        this._rayDir.x,
+        this._rayDir.y,
+        this._rayDir.z,
+        this._rayHit,
+      );
+      if (broken) {
+        this.syncPlacedBlocksMesh();
+        this.emitSnapshot(true);
+      }
     }
   }
 
   triggerPlaceBlock(): void {
     if (this.modalOpen || !this.player.alive || this.player.blocks <= 0) return;
-    const isFirst = this.settings.camera.perspective === 'first';
-    this.camera.getWorldDirection(this._rayDir);
-    const ox = isFirst ? this.camera.position.x : this.player.x;
-    const oy = isFirst ? this.camera.position.y : this.player.y + this.eyeOffsetY;
-    const oz = isFirst ? this.camera.position.z : this.player.z;
+    this.computeEyeCrosshairRay(this._rayOrigin, this._rayDir);
 
     const placed = tryRaycastPlaceBlock(
       this.world,
       this.player,
       this.bot,
-      ox,
-      oy,
-      oz,
+      this._rayOrigin.x,
+      this._rayOrigin.y,
+      this._rayOrigin.z,
       this._rayDir.x,
       this._rayDir.y,
       this._rayDir.z,
       this._rayHit,
+      this.currentMoveForward,
+      this._placeTarget,
     );
     if (placed) {
       this.swingTimer = 0.16;
@@ -599,18 +751,14 @@ export class BedWarsEngine {
 
   triggerBreakBlock(): void {
     if (this.modalOpen || !this.player.alive) return;
-    const isFirst = this.settings.camera.perspective === 'first';
-    this.camera.getWorldDirection(this._rayDir);
-    const ox = isFirst ? this.camera.position.x : this.player.x;
-    const oy = isFirst ? this.camera.position.y : this.player.y + this.eyeOffsetY;
-    const oz = isFirst ? this.camera.position.z : this.player.z;
+    this.computeEyeCrosshairRay(this._rayOrigin, this._rayDir);
 
     const broken = tryRaycastBreakBlock(
       this.world,
       this.player,
-      ox,
-      oy,
-      oz,
+      this._rayOrigin.x,
+      this._rayOrigin.y,
+      this._rayOrigin.z,
       this._rayDir.x,
       this._rayDir.y,
       this._rayDir.z,
@@ -669,6 +817,14 @@ export class BedWarsEngine {
       moveBlend: this.moveBlend,
       swingTimer: this.swingTimer,
       botFlinch: this.botFlinch,
+      lastInputWasTouch: this.lastInputWasTouch,
+      placementTarget: {
+        valid: this._placeTarget.valid,
+        px: this._placeTarget.px,
+        py: this._placeTarget.py,
+        pz: this._placeTarget.pz,
+        snappedBridge: this._placeTarget.snappedBridge,
+      },
     };
   }
 
@@ -704,6 +860,9 @@ export class BedWarsEngine {
     this.hitboxEdgeGeo.dispose();
     this.playerHitboxMat.dispose();
     this.botHitboxMat.dispose();
+    this.ghostMat.dispose();
+    this.placementRayGeo.dispose();
+    this.placementRayMat.dispose();
     this.renderer.dispose();
   }
 
@@ -735,6 +894,7 @@ export class BedWarsEngine {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (this.modalOpen) return;
+      this.lastInputWasTouch = false;
       if (
         e.code === 'Space' ||
         e.code === 'ArrowUp' ||
@@ -781,15 +941,23 @@ export class BedWarsEngine {
       this.keys.clear();
       this.joyX = 0;
       this.joyY = 0;
+      this.currentMoveForward = 0;
       this.virtualJump = false;
       this.virtualSprintHeld = false;
       this.virtualCrouchHeld = false;
+      this.placeHeld = false;
+      this.placeRepeatTimer = 0;
       this.dragLookActive = false;
       this.lookPointerId = null;
     };
 
+    const onWindowPointerDownCapture = (e: PointerEvent) => {
+      this.lastInputWasTouch = e.pointerType !== 'mouse';
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (this.modalOpen || e.target !== canvas) return;
+      this.lastInputWasTouch = e.pointerType !== 'mouse';
       if (e.pointerType === 'mouse' && e.button === 2) {
         this.triggerPlaceBlock();
         return;
@@ -852,6 +1020,7 @@ export class BedWarsEngine {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', clearAllInputs);
+    window.addEventListener('pointerdown', onWindowPointerDownCapture, { capture: true });
     document.addEventListener('visibilitychange', clearAllInputs);
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
@@ -865,6 +1034,7 @@ export class BedWarsEngine {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', clearAllInputs);
+      window.removeEventListener('pointerdown', onWindowPointerDownCapture, { capture: true });
       document.removeEventListener('visibilitychange', clearAllInputs);
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
@@ -1074,6 +1244,48 @@ export class BedWarsEngine {
       this.botHitboxLine.scale.set(1, bh, 1);
       this.botHitboxLine.position.y = bh * 0.5;
     }
+
+    // Unified placement preview & debug placement ray
+    if (p.alive) {
+      this.computeEyeCrosshairRay(this._rayOrigin, this._rayDir);
+      resolvePlacementTarget(
+        this.world,
+        p,
+        b,
+        this._rayOrigin.x,
+        this._rayOrigin.y,
+        this._rayOrigin.z,
+        this._rayDir.x,
+        this._rayDir.y,
+        this._rayDir.z,
+        this.currentMoveForward,
+        this._rayHit,
+        this._placeTarget,
+      );
+    } else {
+      this._placeTarget.valid = false;
+    }
+
+    this.ghostMesh.visible = p.alive && !this.modalOpen && this._placeTarget.valid;
+    if (this.ghostMesh.visible) {
+      this.ghostMesh.position.set(
+        this._placeTarget.px + 0.5,
+        this._placeTarget.py + 0.5,
+        this._placeTarget.pz + 0.5,
+      );
+    }
+
+    this.placementRayLine.visible = showHb && p.alive;
+    if (this.placementRayLine.visible) {
+      this.placementRayPositions[0] = this._rayOrigin.x;
+      this.placementRayPositions[1] = this._rayOrigin.y;
+      this.placementRayPositions[2] = this._rayOrigin.z;
+      this.placementRayPositions[3] = this._placeTarget.rayEndX;
+      this.placementRayPositions[4] = this._placeTarget.rayEndY;
+      this.placementRayPositions[5] = this._placeTarget.rayEndZ;
+      const posAttr = this.placementRayGeo.getAttribute('position') as THREE.BufferAttribute;
+      posAttr.needsUpdate = true;
+    }
   }
 
   private emitSnapshot(force = false): void {
@@ -1168,6 +1380,7 @@ export class BedWarsEngine {
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
     const inputRight = Math.max(-1, Math.min(1, kbRight + this.joyX));
     const inputFwd = Math.max(-1, Math.min(1, kbFwd + this.joyY));
+    this.currentMoveForward = inputFwd;
     const jumpPressed = this.virtualJump || this.keys.has('Space');
 
     const crouchPressed =
@@ -1214,6 +1427,14 @@ export class BedWarsEngine {
 
     const botStepRes = stepFighter(this.world, this.bot, aiRes.input, dt);
     resolveFighterCollision(this.player, this.bot);
+
+    if (this.placeHeld && this.player.alive && !this.modalOpen) {
+      this.placeRepeatTimer -= dt;
+      if (this.placeRepeatTimer <= 0) {
+        this.placeRepeatTimer += PHYSICS.placeRepeatInterval;
+        this.triggerPlaceBlock();
+      }
+    }
 
     this.syncPlacedBlocksMesh();
     this.syncVisuals(dt);

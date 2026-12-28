@@ -8,12 +8,15 @@ import {
   PLAYER_SPAWN,
   createBotRuntime,
   createFighter,
+  createPlacementTarget,
   createRayHit,
+  rayIntersectsFighterAABB,
   resetFighter,
   resolveFighterCollision,
+  resolvePlacementTarget,
   stepBotAI,
   stepFighter,
-  tryMeleeAttack,
+  tryMeleeRayAttack,
   tryRaycastBreakBlock,
   tryRaycastPlaceBlock,
 } from './sandboxLogic.ts';
@@ -129,14 +132,15 @@ test('bot clutches with block placement when knocked toward void', () => {
 
   for (let seed = 1; seed <= 10 && !clutched; seed++) {
     const world = new ArenaWorld();
-    const player = createFighter('player', { x: 0, y: 0, z: 10.2, yaw: Math.PI });
+    const player = createFighter('player', { x: 0, y: 0, z: 10.6, yaw: Math.PI });
     const bot = createFighter('bot', { x: 0, y: 0, z: 13.4, yaw: Math.PI });
     const rt = createBotRuntime(seed);
+    const scratch = createRayHit();
 
     // Sprint-hit bot off the +Z edge at z = 14
     player.sprinting = true;
     player.sprintHitReady = true;
-    const hitRes = tryMeleeAttack(player, bot);
+    const hitRes = tryMeleeRayAttack(world, player, bot, player.x, 1.56, player.z, 0, -0.1, 1, false, scratch);
     assert.equal(hitRes.hit, true);
     assert.equal(hitRes.sprintCrit, true);
 
@@ -186,9 +190,10 @@ test('bot disengages below 9 HP for 2.5s and handles 20 respawn cycles cleanly',
     player.yaw = 0;
 
     let killed = false;
+    const scratch = createRayHit();
     for (let s = 0; s < 10 && !killed; s++) {
       player.attackCooldown = 0;
-      const res = tryMeleeAttack(player, bot);
+      const res = tryMeleeRayAttack(world, player, bot, player.x, 1.56, player.z, 0, -0.1, -1, false, scratch);
       assert.equal(res.hit, true);
       killed = res.killed;
     }
@@ -218,6 +223,7 @@ test('aggressive player wins flat-ground duel against nerfed bot', () => {
     const bot = createFighter('bot', { x: 0, y: 0, z: 3, yaw: Math.PI });
     const rt = createBotRuntime(seed);
 
+    const scratch = createRayHit();
     for (let i = 0; i < 600 && player.alive && bot.alive; i++) {
       const dx = bot.x - player.x;
       const dz = bot.z - player.z;
@@ -234,7 +240,8 @@ test('aggressive player wins flat-ground duel against nerfed bot', () => {
       );
       resolveFighterCollision(player, bot);
       if (dist <= PHYSICS.meleeReach && player.attackCooldown <= 0) {
-        tryMeleeAttack(player, bot);
+        const dy = bot.y + 1.0 - (player.y + 1.56);
+        tryMeleeRayAttack(world, player, bot, player.x, player.y + 1.56, player.z, dx, dy, dz, false, scratch);
       }
     }
     if (!bot.alive && player.alive) playerWins += 1;
@@ -257,6 +264,7 @@ test('raycast place/break updates block count cleanly and settings contain no ph
   const broken = tryRaycastBreakBlock(world, player, 0, 1.56, 7, 0, -0.7, -0.7, hit);
   assert.deepEqual(broken, placed);
   assert.equal(world.isPlaced(placed.x, placed.y, placed.z), false);
+  assert.equal(player.blocks, PHYSICS.spawnBlocks);
 
   // Settings lock: ignore injected physics properties & clamp HUD/sensitivity bounds
   const sanitized = sanitizeSettings({
@@ -303,4 +311,116 @@ test('hudLayout clamps custom positions safely across landscape and portrait vie
     }
   }
 });
+
+test('melee ray-vs-AABB respects 0.6x1.8 hitbox, block occlusion, and 2.5deg mobile aim-assist', () => {
+  const world = new ArenaWorld();
+  const player = createFighter('player', { x: 0, y: 0, z: 7, yaw: 0 });
+  const bot = createFighter('bot', { x: 0, y: 0, z: 4.5, yaw: Math.PI });
+  const scratch = createRayHit();
+
+  // Direct center ray hits (dist = 2.5 - 0.3 = 2.2 <= 3.0)
+  const aabbDist = rayIntersectsFighterAABB(0, 1.56, 7, 0, -0.1, -1, bot, PHYSICS.meleeReach);
+  assert.ok(aabbDist > 1.8 && aabbDist <= PHYSICS.meleeReach);
+
+  // Off-body desktop ray misses (10 deg off-axis, > 0.3 halfW at dist 2.5)
+  player.attackCooldown = 0;
+  const offMiss = tryMeleeRayAttack(world, player, bot, 0, 1.56, 7, 0.35, -0.1, -1, false, scratch);
+  assert.equal(offMiss.hit, false);
+
+  // Crouched hitbox shrinks to 1.35: ray at y=1.56 horizontal misses crouched bot
+  bot.crouching = true;
+  player.attackCooldown = 0;
+  const crouchMiss = tryMeleeRayAttack(world, player, bot, 0, 1.56, 7, 0, 0, -1, false, scratch);
+  assert.equal(crouchMiss.hit, false);
+  bot.crouching = false;
+
+  // Mobile aim-assist snaps <= 2.5 deg when clear LOS & in reach
+  // At dz = 2.5, AABB edge is at x = 0.3. Aiming at x = 0.36 is ~1.37 deg past AABB edge!
+  player.attackCooldown = 0;
+  const assistHit = tryMeleeRayAttack(world, player, bot, 0, 1.56, 7, 0.36 / 2.5, -0.1 / 2.5, -1, true, scratch);
+  assert.equal(assistHit.hit, true);
+  assert.equal(assistHit.aimAssisted, true);
+
+  // Occlude bot with a wall of placed blocks at z = 5
+  world.placeBlock(0, 0, 5);
+  world.placeBlock(0, 1, 5);
+  player.attackCooldown = 0;
+  const occludedCenter = tryMeleeRayAttack(world, player, bot, 0, 1.56, 7, 0, -0.1, -1, true, scratch);
+  assert.equal(occludedCenter.hit, false);
+});
+
+test('crouch-bridge 10 blocks backward without falling, preview matches final cell, and never places inside self', () => {
+  const world = new ArenaWorld();
+  // Start near +Z edge of player island (island z in [2, 13], edge at z = 14.0), facing -Z so walking backward moves +Z over open void!
+  const player = createFighter('player', { x: 0.5, y: 0, z: 13.5, yaw: 0 });
+  const bot = createFighter('bot', { x: 0, y: 0, z: -8, yaw: Math.PI });
+  const scratch = createRayHit();
+  const previewTarget = createPlacementTarget();
+  const placedTarget = createPlacementTarget();
+
+  let placedCount = 0;
+  let holdTimer = 0;
+
+  for (let i = 0; i < 650 && placedCount < 10; i++) {
+    const dt = 0.016;
+    stepFighter(world, player, { right: 0, forward: -1, jump: false, sprint: false, crouch: true }, dt);
+    assert.equal(player.alive, true, 'Player fell during backward crouch-bridge');
+    assert.equal(player.onGround, true);
+
+    const eyeY = player.y + 1.196;
+    const dx = -Math.sin(player.yaw);
+    const dz = -Math.cos(player.yaw);
+
+    holdTimer -= dt;
+    if (holdTimer <= 0) {
+      resolvePlacementTarget(world, player, bot, player.x, eyeY, player.z, dx, -0.15, dz, -1, scratch, previewTarget);
+      if (previewTarget.valid) {
+        const res = tryRaycastPlaceBlock(
+          world,
+          player,
+          bot,
+          player.x,
+          eyeY,
+          player.z,
+          dx,
+          -0.15,
+          dz,
+          scratch,
+          -1,
+          placedTarget,
+        );
+        if (res) {
+          assert.deepEqual(res, { x: previewTarget.px, y: previewTarget.py, z: previewTarget.pz });
+          assert.equal(previewTarget.snappedBridge, true);
+          placedCount += 1;
+          holdTimer = PHYSICS.placeRepeatInterval;
+        }
+      }
+    }
+  }
+
+  assert.equal(placedCount, 10);
+  for (let z = 14; z <= 23; z++) {
+    assert.equal(world.isPlaced(0, -1, z), true, `Expected bridge block at (0, -1, ${z})`);
+  }
+  assert.ok(player.z > 22.5, `Expected player to bridge >= 10 blocks backward, ended at z=${player.z}`);
+
+  // Direct placement overlapping self AABB is rejected
+  const selfRes = tryRaycastPlaceBlock(
+    world,
+    player,
+    bot,
+    player.x,
+    player.y + 1.2,
+    player.z,
+    0,
+    -1,
+    0,
+    scratch,
+    0,
+    placedTarget,
+  );
+  assert.equal(selfRes, null);
+});
+
 

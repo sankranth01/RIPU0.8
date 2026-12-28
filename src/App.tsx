@@ -193,6 +193,7 @@ export default function App() {
     engineRef.current?.setVirtualJump(false);
     engineRef.current?.setVirtualSprint(false);
     engineRef.current?.setVirtualCrouch(false);
+    engineRef.current?.setVirtualPlace(false);
   }, []);
 
   useEffect(() => {
@@ -379,16 +380,18 @@ export default function App() {
     placePointerRef.current = e.pointerId;
     setPlaceActive(true);
     capturePointer(e.currentTarget, e.pointerId);
-    engineRef.current?.triggerPlaceBlock();
+    engineRef.current?.setVirtualPlace(true);
   };
 
   const handlePlaceUp = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (editHudMode) return;
     e.stopPropagation();
     if (placePointerRef.current === e.pointerId) {
+      e.preventDefault();
       releasePointer(e.currentTarget, e.pointerId);
       placePointerRef.current = null;
       setPlaceActive(false);
+      engineRef.current?.setVirtualPlace(false);
     }
   };
 
@@ -1021,6 +1024,7 @@ export default function App() {
               if (placePointerRef.current !== null) {
                 placePointerRef.current = null;
                 setPlaceActive(false);
+                engineRef.current?.setVirtualPlace(false);
               }
             }}
             onTouchStart={(e) => e.stopPropagation()}
