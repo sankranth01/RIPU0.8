@@ -29,21 +29,25 @@ export const PHYSICS = {
 
 export const BOT = {
   decisionInterval: 0.1,
-  reactionDelay: 0.18,
-  aimErrorFarRad: (4 * Math.PI) / 180,
-  aimErrorCloseRad: (1 * Math.PI) / 180,
+  reactionDelay: 0.32,
+  aimErrorFarRad: (9 * Math.PI) / 180,
+  aimErrorCloseRad: (3 * Math.PI) / 180,
   closeAimDist: 2.0,
+  whiffChance: 0.15,
   strafeMinDist: 1.5,
   strafeMaxDist: 2.5,
-  strafeFlipMin: 0.6,
-  strafeFlipMax: 1.2,
-  comboMinHits: 2,
-  comboMaxHits: 3,
-  comboStrafeDuration: 0.55,
+  strafeFlipMin: 0.9,
+  strafeFlipMax: 1.6,
+  comboMinHits: 1,
+  comboMaxHits: 2,
+  comboStrafeDuration: 0.8,
+  sprintOpenChance: 0.5,
+  clutchAttemptChance: 0.6,
+  bridgeTelegraphDelay: 0.4,
   jumpHitChance: 0.22,
   edgeProbeDist: 0.85,
-  disengageHp: 6,
-  disengageDuration: 2.0,
+  disengageHp: 9,
+  disengageDuration: 2.5,
   disengageDist: 4.5,
   disengageCooldown: 6.0,
   clutchTriggerFallVy: 1.5,
@@ -761,6 +765,12 @@ export interface BotRuntime {
   disengageTimer: number;
   disengageCooldown: number;
   hadLos: boolean;
+  engageRolled: boolean;
+  engageSprintAllowed: boolean;
+  clutchDecided: boolean;
+  clutchAllowed: boolean;
+  wasBridging: boolean;
+  bridgeTelegraphTimer: number;
   desiredForward: number;
   desiredRight: number;
   desiredSprint: boolean;
@@ -781,13 +791,19 @@ export function createBotRuntime(seed = 1337): BotRuntime {
     reactionTimer: BOT.reactionDelay,
     aimErrorYaw: 0,
     comboCount: 0,
-    comboTarget: 2,
+    comboTarget: BOT.comboMinHits,
     strafeHoldTimer: 0,
     strafeDir: 1,
-    strafeFlipTimer: 0.9,
+    strafeFlipTimer: 1.2,
     disengageTimer: 0,
     disengageCooldown: 0,
     hadLos: false,
+    engageRolled: false,
+    engageSprintAllowed: false,
+    clutchDecided: false,
+    clutchAllowed: false,
+    wasBridging: false,
+    bridgeTelegraphTimer: 0,
     desiredForward: 0,
     desiredRight: 0,
     desiredSprint: false,
@@ -814,7 +830,7 @@ function wrapAngle(a: number): number {
   return r;
 }
 
-function probeSupport(world: ArenaWorld, x: number, y: number, z: number, dirX: number, dirZ: number, dist = BOT.edgeProbeDist): boolean {
+function probeSupport(world: ArenaWorld, x: number, y: number, z: number, dirX: number, dirZ: number, dist: number = BOT.edgeProbeDist): boolean {
   const checkY = y > 0 ? 0 : y;
   return world.hasSupportAt(x + dirX * dist, checkY, z + dirZ * dist, 0.22);
 }
@@ -951,16 +967,25 @@ export function stepBotAI(
     rt.comboCount = 0;
     rt.disengageTimer = 0;
     rt.strafeHoldTimer = 0;
+    rt.engageRolled = false;
+    rt.clutchDecided = false;
+    rt.clutchAllowed = false;
+    rt.wasBridging = false;
+    rt.bridgeTelegraphTimer = 0;
     return { input: IDLE_INPUT, swung: false, hitPlayer: false, killedPlayer: false, placedBlock: false };
   }
 
   if (rt.disengageCooldown > 0) rt.disengageCooldown = Math.max(0, rt.disengageCooldown - dt);
   if (rt.strafeHoldTimer > 0) rt.strafeHoldTimer = Math.max(0, rt.strafeHoldTimer - dt);
   if (rt.disengageTimer > 0) rt.disengageTimer = Math.max(0, rt.disengageTimer - dt);
+  if (rt.bridgeTelegraphTimer > 0) rt.bridgeTelegraphTimer = Math.max(0, rt.bridgeTelegraphTimer - dt);
 
   if (!player.alive) {
     rt.state = 'ENGAGE';
     rt.hadLos = false;
+    rt.engageRolled = false;
+    rt.wasBridging = false;
+    rt.bridgeTelegraphTimer = 0;
     return { input: IDLE_INPUT, swung: false, hitPlayer: false, killedPlayer: false, placedBlock: false };
   }
 
@@ -971,8 +996,12 @@ export function stepBotAI(
   const toPlayerZ = dist > 0.001 ? dz / dist : 1;
   const yawToPlayer = Math.atan2(-dx, -dz);
 
-  // Instantaneous Clutch reflex when knocked toward void and starting to drop
+  // Clutch reflex (60% per knock-off event) when falling over void
   const overVoid = !world.hasSupportAt(bot.x, Math.min(0, bot.y), bot.z, 0.2);
+  if (bot.onGround || !overVoid) {
+    rt.clutchDecided = false;
+    rt.clutchAllowed = false;
+  }
   if (
     !bot.onGround &&
     overVoid &&
@@ -982,25 +1011,31 @@ export function stepBotAI(
     bot.y >= -3.5 &&
     bot.vy < 0
   ) {
-    rt.state = 'CLUTCH';
-    if (tryBotClutchPlace(world, bot, player)) {
-      placedBlock = true;
-      rt.clutchCount += 1;
+    if (!rt.clutchDecided) {
+      rt.clutchDecided = true;
+      rt.clutchAllowed = nextRand(rt) < BOT.clutchAttemptChance;
     }
-    bot.yaw = yawToPlayer;
-    return {
-      input: {
-        right: 0,
-        forward: 0.75,
-        jump: false,
-        sprint: false,
-        crouch: false,
-      },
-      swung: false,
-      hitPlayer: false,
-      killedPlayer: false,
-      placedBlock,
-    };
+    if (rt.clutchAllowed) {
+      rt.state = 'CLUTCH';
+      if (tryBotClutchPlace(world, bot, player)) {
+        placedBlock = true;
+        rt.clutchCount += 1;
+      }
+      bot.yaw = yawToPlayer;
+      return {
+        input: {
+          right: 0,
+          forward: 0.75,
+          jump: false,
+          sprint: false,
+          crouch: false,
+        },
+        swung: false,
+        hitPlayer: false,
+        killedPlayer: false,
+        placedBlock,
+      };
+    }
   }
 
   // 10Hz AI Decision Loop
@@ -1066,9 +1101,11 @@ export function stepBotAI(
     rt.targetYaw = yawToPlayer + rt.aimErrorYaw;
 
     if (rt.reactionTimer > 0) {
-      // Hold briefly during 0.18s perception reaction delay
+      // Hold briefly during 0.32s perception reaction delay
     } else if (rt.disengageTimer > 0) {
       rt.state = 'DISENGAGE';
+      rt.engageRolled = false;
+      rt.wasBridging = false;
       const awayX = -toPlayerX;
       const awayZ = -toPlayerZ;
       const safeAway = probeSupport(world, bot.x, bot.y, bot.z, awayX, awayZ);
@@ -1089,22 +1126,31 @@ export function stepBotAI(
 
       if (gap.hasVoidAhead && gap.gapWidth > 3.05 && gap.hasLanding && bot.blocks > 0 && dist > 3.2) {
         rt.state = 'BRIDGE';
-        rt.desiredForward = 0.72;
+        rt.engageRolled = false;
+        if (!rt.wasBridging) {
+          rt.wasBridging = true;
+          rt.bridgeTelegraphTimer = BOT.bridgeTelegraphDelay;
+        }
+        rt.desiredForward = rt.bridgeTelegraphTimer > 0 ? 0 : 0.72;
         rt.desiredRight = 0;
         rt.desiredCrouch = false;
         rt.desiredSprint = false;
       } else if (gap.hasVoidAhead && gap.gapWidth <= 3.05 && gap.hasLanding && dist > 2.6) {
         rt.state = 'ENGAGE';
+        rt.wasBridging = false;
         rt.desiredForward = 1.0;
         rt.desiredRight = 0;
         rt.desiredSprint = true;
-        rt.wantsJump = bot.onGround;
-        rt.jumpIsGapCross = true;
+        const nearLedge = !probeSupport(world, bot.x, bot.y, bot.z, toPlayerX, toPlayerZ, 1.1);
+        rt.wantsJump = bot.onGround && nearLedge;
+        rt.jumpIsGapCross = nearLedge;
       } else if (
         rt.strafeHoldTimer > 0 ||
         (dist >= BOT.strafeMinDist && dist <= BOT.strafeMaxDist && bot.attackCooldown > 0.06)
       ) {
         rt.state = 'STRAFE';
+        rt.engageRolled = false;
+        rt.wasBridging = false;
         // Put void behind player when near an edge
         if (voidLeftOfPlayer && !voidRightOfPlayer) {
           rt.strafeDir = 1;
@@ -1130,8 +1176,13 @@ export function stepBotAI(
         }
       } else {
         rt.state = 'ENGAGE';
+        rt.wasBridging = false;
+        if (!rt.engageRolled) {
+          rt.engageRolled = true;
+          rt.engageSprintAllowed = nextRand(rt) < BOT.sprintOpenChance;
+        }
         rt.desiredForward = 1.0;
-        rt.desiredSprint = true;
+        rt.desiredSprint = rt.engageSprintAllowed;
 
         // If player has void near one flank, offset approach to push them toward the void
         if (voidLeftOfPlayer && !voidRightOfPlayer) {
@@ -1153,8 +1204,8 @@ export function stepBotAI(
   const yawDiff = wrapAngle(rt.targetYaw - bot.yaw);
   bot.yaw = wrapAngle(bot.yaw + yawDiff * Math.min(1, dt * 22));
 
-  // Execute BRIDGE step block placement on step
-  if (rt.state === 'BRIDGE') {
+  // Execute BRIDGE step block placement after 0.4s telegraph pause
+  if (rt.state === 'BRIDGE' && rt.bridgeTelegraphTimer <= 0) {
     if (tryBotBridgeForward(world, bot, player, toPlayerX, toPlayerZ)) {
       placedBlock = true;
     }
@@ -1209,15 +1260,19 @@ export function stepBotAI(
         : 1;
     if (swingDot >= PHYSICS.meleeMinDot) {
       swung = true;
-      const res = tryMeleeAttack(bot, player);
-      if (res.hit) {
-        hitPlayer = true;
-        killedPlayer = res.killed;
-        rt.comboCount += 1;
-        if (rt.comboCount >= rt.comboTarget) {
-          rt.comboCount = 0;
-          rt.comboTarget = nextRand(rt) < 0.5 ? BOT.comboMinHits : BOT.comboMaxHits;
-          rt.strafeHoldTimer = BOT.comboStrafeDuration;
+      if (nextRand(rt) < BOT.whiffChance) {
+        bot.attackCooldown = PHYSICS.meleeCooldown;
+      } else {
+        const res = tryMeleeAttack(bot, player);
+        if (res.hit) {
+          hitPlayer = true;
+          killedPlayer = res.killed;
+          rt.comboCount += 1;
+          if (rt.comboCount >= rt.comboTarget) {
+            rt.comboCount = 0;
+            rt.comboTarget = nextRand(rt) < 0.5 ? BOT.comboMinHits : BOT.comboMaxHits;
+            rt.strafeHoldTimer = BOT.comboStrafeDuration;
+          }
         }
       }
     }

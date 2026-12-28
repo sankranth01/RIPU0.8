@@ -42,7 +42,7 @@ test('player and bot use identical locked PHYSICS constants and stop cleanly', (
   assert.equal(p.y, 0);
 });
 
-test('competitive bot bridges 4-block gap and beats an idle player using identical physics', () => {
+test('competitive bot pauses 0.4s before bridging 4-block gap and beats an idle player', () => {
   const world = new ArenaWorld();
   const player = createFighter('player', PLAYER_SPAWN);
   const bot = createFighter('bot', BOT_SPAWN);
@@ -50,10 +50,18 @@ test('competitive bot bridges 4-block gap and beats an idle player using identic
 
   let bridged = false;
   let playerKilled = false;
+  let firstBridgeTick = -1;
+  let firstPlacedTick = -1;
 
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 1000; i++) {
     const ai = stepBotAI(world, bot, player, rt, 0.016);
-    if (rt.state === 'BRIDGE' || ai.placedBlock) bridged = true;
+    if (rt.state === 'BRIDGE') {
+      bridged = true;
+      if (firstBridgeTick < 0) firstBridgeTick = i;
+    }
+    if (ai.placedBlock && firstPlacedTick < 0) {
+      firstPlacedTick = i;
+    }
     stepFighter(world, bot, ai.input, 0.016);
     stepFighter(world, player, IDLE, 0.016);
     resolveFighterCollision(player, bot);
@@ -64,6 +72,7 @@ test('competitive bot bridges 4-block gap and beats an idle player using identic
   }
 
   assert.equal(bridged, true);
+  assert.ok(firstBridgeTick >= 0 && firstPlacedTick - firstBridgeTick >= 20, 'Bot should pause ~0.4s before placing first bridge block');
   assert.equal(playerKilled, true);
   assert.ok(player.deaths >= 1);
   assert.ok(bot.blocks < PHYSICS.spawnBlocks);
@@ -144,11 +153,22 @@ test('bot clutches with block placement when knocked toward void', () => {
   assert.equal(clutched, true);
 });
 
-test('bot disengages below 6 HP and handles 20 respawn cycles cleanly', () => {
+test('bot disengages below 9 HP for 2.5s and handles 20 respawn cycles cleanly', () => {
   const world = new ArenaWorld();
   const player = createFighter('player', { x: 0, y: 0, z: 6, yaw: 0 });
   const bot = createFighter('bot', { x: 0, y: 0, z: 3, yaw: Math.PI });
   const rt = createBotRuntime(123);
+
+  assert.equal(BOT.reactionDelay, 0.32);
+  assert.equal(BOT.whiffChance, 0.15);
+  assert.equal(BOT.comboMinHits, 1);
+  assert.equal(BOT.comboMaxHits, 2);
+  assert.equal(BOT.comboStrafeDuration, 0.8);
+  assert.equal(BOT.sprintOpenChance, 0.5);
+  assert.equal(BOT.clutchAttemptChance, 0.6);
+  assert.equal(BOT.disengageHp, 9);
+  assert.equal(BOT.disengageDuration, 2.5);
+  assert.equal(BOT.bridgeTelegraphDelay, 0.4);
 
   bot.hp = BOT.disengageHp - 1;
   let sawDisengage = false;
@@ -188,6 +208,38 @@ test('bot disengages below 6 HP and handles 20 respawn cycles cleanly', () => {
     assert.equal(bot.blocks, PHYSICS.spawnBlocks);
     assert.equal(bot.respawns, cycle);
   }
+});
+
+test('aggressive player wins flat-ground duel against nerfed bot', () => {
+  let playerWins = 0;
+  for (const seed of [11, 22, 33, 44, 55]) {
+    const world = new ArenaWorld();
+    const player = createFighter('player', { x: 0, y: 0, z: 9, yaw: 0 });
+    const bot = createFighter('bot', { x: 0, y: 0, z: 3, yaw: Math.PI });
+    const rt = createBotRuntime(seed);
+
+    for (let i = 0; i < 600 && player.alive && bot.alive; i++) {
+      const dx = bot.x - player.x;
+      const dz = bot.z - player.z;
+      const dist = Math.hypot(dx, dz);
+      player.yaw = Math.atan2(-dx, -dz);
+
+      const ai = stepBotAI(world, bot, player, rt, 0.016);
+      stepFighter(world, bot, ai.input, 0.016);
+      stepFighter(
+        world,
+        player,
+        { right: 0, forward: dist > 1.8 ? 1 : 0.2, jump: false, sprint: true, crouch: false },
+        0.016,
+      );
+      resolveFighterCollision(player, bot);
+      if (dist <= PHYSICS.meleeReach && player.attackCooldown <= 0) {
+        tryMeleeAttack(player, bot);
+      }
+    }
+    if (!bot.alive && player.alive) playerWins += 1;
+  }
+  assert.ok(playerWins >= 4, `Expected aggressive player to win majority of duels, won ${playerWins}/5`);
 });
 
 test('raycast place/break updates block count cleanly and settings contain no physics fields', () => {
