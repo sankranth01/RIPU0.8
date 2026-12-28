@@ -5,12 +5,13 @@ interface VirtualJoystickProps {
   onVirtualKey?: (code: string, down: boolean) => void;
   scale?: number;
   opacity?: number;
+  deadzone?: number;
+  originCorner?: 'bottom left' | 'bottom right';
 }
 
 const OUTER_SIZE = 130;
 const KNOB_SIZE = 54;
 const MAX_TRAVEL = (OUTER_SIZE - KNOB_SIZE) / 2; // 38px
-const DEADZONE = 8;
 const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'] as const;
 
 export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
@@ -18,13 +19,17 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
   onVirtualKey,
   scale = 1,
   opacity = 1,
+  deadzone = 8,
+  originCorner = 'bottom left',
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const onMoveRef = useRef(onMove);
   const onVirtualKeyRef = useRef(onVirtualKey);
+  const deadzoneRef = useRef(deadzone);
   onMoveRef.current = onMove;
   onVirtualKeyRef.current = onVirtualKey;
+  deadzoneRef.current = deadzone;
 
   const pressedRef = useRef<Record<string, boolean>>({
     KeyW: false,
@@ -39,11 +44,12 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
   const syncKeys = useCallback((dx: number, dy: number) => {
     const keyFn = onVirtualKeyRef.current;
     if (!keyFn) return;
+    const dz = deadzoneRef.current;
     const next: Record<string, boolean> = {
-      KeyW: dy < -DEADZONE,
-      KeyS: dy > DEADZONE,
-      KeyA: dx < -DEADZONE,
-      KeyD: dx > DEADZONE,
+      KeyW: dy < -dz,
+      KeyS: dy > dz,
+      KeyA: dx < -dz,
+      KeyD: dx > dz,
     };
     for (const code of MOVE_KEYS) {
       if (pressedRef.current[code] !== next[code]) {
@@ -86,7 +92,7 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
         dy *= s;
       }
       setOffset({ x: dx, y: dy });
-      if (dist < DEADZONE) {
+      if (dist < deadzoneRef.current) {
         onMoveRef.current?.(0, 0);
       } else {
         onMoveRef.current?.(dx / MAX_TRAVEL, -dy / MAX_TRAVEL);
@@ -118,7 +124,7 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
     <div
       style={{
         transform: scale !== 1 ? `scale(${scale})` : undefined,
-        transformOrigin: 'bottom left',
+        transformOrigin: originCorner,
         opacity,
       }}
       className="pointer-events-none"

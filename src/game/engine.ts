@@ -1,9 +1,9 @@
 import * as THREE from 'three';
+import { sfx } from './audio';
 import {
   ARENA_HALF_SIZE,
   BOT_MAX_HP,
   HITMARKER_DURATION,
-  MELEE_COOLDOWN,
   attemptMeleeHit,
   createInitialBot,
   createInitialPlayer,
@@ -13,29 +13,47 @@ import {
   stepBot,
   stepPlayer,
 } from './sandboxLogic';
+import { SandboxSettings, createDefaultSettings, sanitizeSettings } from './sandboxSettings';
 
-const MAX_PIXEL_RATIO = 0.85;
-const CAM_DIST = 5.4;
-const CAM_PIVOT_Y = 1.45;
 const CAM_MIN_PITCH = -0.35;
 const CAM_MAX_PITCH = 1.15;
-const TOUCH_LOOK_SENS = 0.006;
-const MOUSE_LOOK_SENS = 0.004;
+const FP_MIN_PITCH = -1.42;
+const FP_MAX_PITCH = 1.42;
+const BASE_TOUCH_SENS = 0.006;
+const BASE_MOUSE_SENS = 0.004;
 
 export interface SandboxSnapshot {
   hitMarker: boolean;
   botHp: number;
   botMaxHp: number;
   botAlive: boolean;
+  sprinting: boolean;
+  crouching: boolean;
+  speed: number;
+  posX: number;
+  posZ: number;
 }
 
 interface CharacterRig {
   root: THREE.Group;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  bodyParts: THREE.Mesh[];
+  bodyPivot: THREE.Group;
+  headPivot: THREE.Group;
+  leftShoulder: THREE.Group;
+  rightShoulder: THREE.Group;
+  leftHip: THREE.Group;
+  rightHip: THREE.Group;
+  colorMeshes: THREE.Mesh[];
+  bladeMesh?: THREE.Mesh;
+}
+
+interface RigGeos {
+  head: THREE.BoxGeometry;
+  visor: THREE.BoxGeometry;
+  torso: THREE.BoxGeometry;
+  arm: THREE.BoxGeometry;
+  leg: THREE.BoxGeometry;
+  swordHilt: THREE.BoxGeometry;
+  swordBlade: THREE.BoxGeometry;
 }
 
 function detectSoftwareGl(): boolean {
@@ -53,12 +71,16 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function damp(current: number, target: number, lambda: number, dt: number): number {
+  return THREE.MathUtils.lerp(current, target, 1 - Math.exp(-lambda * dt));
+}
+
 /**
  * Single merged vertex-colored 64x64 checker slab + thin side skirt (1 draw call, zero textures).
  */
 function buildCheckerGroundGeometry(): THREE.BufferGeometry {
   const size = ARENA_HALF_SIZE * 2;
-  const sideSkirt = 4; // 4 outer walls
+  const sideSkirt = 4;
   const totalQuads = size * size + sideSkirt;
   const verts = new Float32Array(totalQuads * 6 * 3);
   const norms = new Float32Array(totalQuads * 6 * 3);
@@ -100,28 +122,27 @@ function buildCheckerGroundGeometry(): THREE.BufferGeometry {
 
   const h = ARENA_HALF_SIZE;
   const yBot = -2.0;
-  // North (-Z)
   pushVert(-h, 0, -h, 0, 0, -1, cSkirt);
   pushVert(h, 0, -h, 0, 0, -1, cSkirt);
   pushVert(h, yBot, -h, 0, 0, -1, cSkirt);
   pushVert(-h, 0, -h, 0, 0, -1, cSkirt);
   pushVert(h, yBot, -h, 0, 0, -1, cSkirt);
   pushVert(-h, yBot, -h, 0, 0, -1, cSkirt);
-  // South (+Z)
+
   pushVert(h, 0, h, 0, 0, 1, cSkirt);
   pushVert(-h, 0, h, 0, 0, 1, cSkirt);
   pushVert(-h, yBot, h, 0, 0, 1, cSkirt);
   pushVert(h, 0, h, 0, 0, 1, cSkirt);
   pushVert(-h, yBot, h, 0, 0, 1, cSkirt);
   pushVert(h, yBot, h, 0, 0, 1, cSkirt);
-  // West (-X)
+
   pushVert(-h, 0, h, -1, 0, 0, cSkirt);
   pushVert(-h, 0, -h, -1, 0, 0, cSkirt);
   pushVert(-h, yBot, -h, -1, 0, 0, cSkirt);
   pushVert(-h, 0, h, -1, 0, 0, cSkirt);
   pushVert(-h, yBot, -h, -1, 0, 0, cSkirt);
   pushVert(-h, yBot, h, -1, 0, 0, cSkirt);
-  // East (+X)
+
   pushVert(h, 0, -h, 1, 0, 0, cSkirt);
   pushVert(h, 0, h, 1, 0, 0, cSkirt);
   pushVert(h, yBot, h, 1, 0, 0, cSkirt);
@@ -137,41 +158,85 @@ function buildCheckerGroundGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
-function buildBlockyCharacter(
-  material: THREE.Material,
-  sharedGeos: {
-    head: THREE.BoxGeometry;
-    torso: THREE.BoxGeometry;
-    limb: THREE.BoxGeometry;
-  },
+function buildArticulatedRig(
+  bodyMat: THREE.Material,
+  visorMat: THREE.Material,
+  geos: RigGeos,
+  withSword = false,
+  swordMat?: THREE.Material,
+  hiltMat?: THREE.Material,
 ): CharacterRig {
   const root = new THREE.Group();
-  const torso = new THREE.Mesh(sharedGeos.torso, material);
-  torso.position.set(0, 1.0, 0);
 
-  const head = new THREE.Mesh(sharedGeos.head, material);
-  head.position.set(0, 1.58, 0);
+  // Hip-anchored upper body group at y = 0.68
+  const bodyPivot = new THREE.Group();
+  bodyPivot.position.set(0, 0.68, 0);
 
-  const leftArm = new THREE.Mesh(sharedGeos.limb, material);
-  leftArm.position.set(-0.34, 1.0, 0);
+  const torso = new THREE.Mesh(geos.torso, bodyMat);
+  torso.position.set(0, 0.34, 0);
+  bodyPivot.add(torso);
 
-  const rightArm = new THREE.Mesh(sharedGeos.limb, material);
-  rightArm.position.set(0.34, 1.0, 0);
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.68, 0);
+  const head = new THREE.Mesh(geos.head, bodyMat);
+  head.position.set(0, 0.23, 0);
+  const visor = new THREE.Mesh(geos.visor, visorMat);
+  visor.position.set(0, 0.24, -0.22); // Faces -Z (forward)
+  headPivot.add(head, visor);
+  bodyPivot.add(headPivot);
 
-  const leftLeg = new THREE.Mesh(sharedGeos.limb, material);
-  leftLeg.position.set(-0.14, 0.34, 0);
+  const leftShoulder = new THREE.Group();
+  leftShoulder.position.set(-0.36, 0.60, 0);
+  const leftArm = new THREE.Mesh(geos.arm, bodyMat);
+  leftArm.position.set(0, -0.28, 0);
+  leftShoulder.add(leftArm);
+  bodyPivot.add(leftShoulder);
 
-  const rightLeg = new THREE.Mesh(sharedGeos.limb, material);
-  rightLeg.position.set(0.14, 0.34, 0);
+  const rightShoulder = new THREE.Group();
+  rightShoulder.position.set(0.36, 0.60, 0);
+  const rightArm = new THREE.Mesh(geos.arm, bodyMat);
+  rightArm.position.set(0, -0.28, 0);
+  rightShoulder.add(rightArm);
 
-  root.add(torso, head, leftArm, rightArm, leftLeg, rightLeg);
+  let bladeMesh: THREE.Mesh | undefined;
+  if (withSword && swordMat && hiltMat) {
+    const swordGroup = new THREE.Group();
+    swordGroup.position.set(0, -0.54, -0.14);
+    swordGroup.rotation.x = Math.PI * 0.42;
+    const hilt = new THREE.Mesh(geos.swordHilt, hiltMat);
+    const blade = new THREE.Mesh(geos.swordBlade, swordMat);
+    blade.position.set(0, 0.30, 0);
+    swordGroup.add(hilt, blade);
+    rightShoulder.add(swordGroup);
+    bladeMesh = blade;
+  }
+
+  bodyPivot.add(rightShoulder);
+
+  const leftHip = new THREE.Group();
+  leftHip.position.set(-0.13, 0.68, 0);
+  const leftLeg = new THREE.Mesh(geos.leg, bodyMat);
+  leftLeg.position.set(0, -0.34, 0);
+  leftHip.add(leftLeg);
+
+  const rightHip = new THREE.Group();
+  rightHip.position.set(0.13, 0.68, 0);
+  const rightLeg = new THREE.Mesh(geos.leg, bodyMat);
+  rightLeg.position.set(0, -0.34, 0);
+  rightHip.add(rightLeg);
+
+  root.add(bodyPivot, leftHip, rightHip);
+
   return {
     root,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
-    bodyParts: [torso, head, leftArm, rightArm, leftLeg, rightLeg],
+    bodyPivot,
+    headPivot,
+    leftShoulder,
+    rightShoulder,
+    leftHip,
+    rightHip,
+    colorMeshes: [torso, head, leftArm, rightArm, leftLeg, rightLeg],
+    bladeMesh,
   };
 }
 
@@ -182,23 +247,24 @@ export class BedWarsEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private settings: SandboxSettings = createDefaultSettings();
 
   private groundGeo: THREE.BufferGeometry;
   private groundMat: THREE.MeshLambertMaterial;
   private blueMat: THREE.MeshLambertMaterial;
   private redMat: THREE.MeshLambertMaterial;
   private whiteFlashMat: THREE.MeshLambertMaterial;
+  private visorMat: THREE.MeshLambertMaterial;
+  private swordMat: THREE.MeshLambertMaterial;
+  private hiltMat: THREE.MeshLambertMaterial;
   private hpBgGeo: THREE.PlaneGeometry;
   private hpBgMat: THREE.MeshBasicMaterial;
   private hpFillGeo: THREE.PlaneGeometry;
   private hpFillMat: THREE.MeshBasicMaterial;
-  private charGeos: {
-    head: THREE.BoxGeometry;
-    torso: THREE.BoxGeometry;
-    limb: THREE.BoxGeometry;
-  };
+  private rigGeos: RigGeos;
 
   private playerRig: CharacterRig;
+  private fpArmGroup: THREE.Group;
   private botRig: CharacterRig;
   private botHpGroup: THREE.Group;
   private botHpFill: THREE.Mesh;
@@ -207,26 +273,49 @@ export class BedWarsEngine {
   private bot = createInitialBot();
   private botFlashActive = false;
 
+  // Camera & animation state
   private camPitch = 0.28;
+  private currentCamDist = 5.4;
+  private currentFov = 70;
+  private eyeOffsetY = 1.56;
   private swingTimer = 0;
+  private swingDuration = 0.22;
   private attackCooldown = 0;
   private hitMarkerTimer = 0;
+  private shakeTrauma = 0;
+
+  private animTime = 0;
   private walkPhase = 0;
+  private prevStepSin = 0;
+  private moveBlend = 0;
+  private sprintBlend = 0;
+  private crouchBlend = 0;
+  private airBlend = 0;
+  private landSquash = 0;
+  private botFlinch = 0;
 
   // Input state
   private keys = new Set<string>();
   private joyX = 0;
   private joyY = 0;
   private virtualJump = false;
+  private sprintToggled = false;
+  private virtualSprintHeld = false;
+  private crouchToggled = false;
+  private virtualCrouchHeld = false;
   private dragLookActive = false;
   private lookPointerId: number | null = null;
   private lastDragX = 0;
   private lastDragY = 0;
+  private modalOpen = false;
 
-  // Snapshot dedupe (zero per-frame React updates)
+  // Snapshot dedupe (zero per-frame React updates unless telemetry enabled)
   private lastEmittedHitMarker = false;
   private lastEmittedBotHp = BOT_MAX_HP;
   private lastEmittedBotAlive = true;
+  private lastEmittedSprinting = false;
+  private lastEmittedCrouching = false;
+  private telemetryAccum = 0;
 
   // Single rAF loop & FPS counter
   private frameId = 0;
@@ -239,10 +328,17 @@ export class BedWarsEngine {
 
   private cleanupFns: Array<() => void> = [];
 
-  constructor(container: HTMLElement, onStateChange: (snap: SandboxSnapshot) => void) {
+  constructor(
+    container: HTMLElement,
+    onStateChange: (snap: SandboxSnapshot) => void,
+    initialSettings?: SandboxSettings,
+  ) {
     this.container = container;
     this.onStateChange = onStateChange;
     this.isSoftwareGl = detectSoftwareGl();
+    if (initialSettings) {
+      this.settings = sanitizeSettings(initialSettings);
+    }
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
@@ -251,7 +347,7 @@ export class BedWarsEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.camera.pixelRatioCap));
     this.renderer.shadowMap.enabled = false;
 
     const initW = container.clientWidth || window.innerWidth;
@@ -268,9 +364,12 @@ export class BedWarsEngine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x88b8e6);
-    this.scene.fog = new THREE.Fog(0x88b8e6, 36, 95);
+    this.scene.fog = this.settings.camera.fogEnabled ? new THREE.Fog(0x88b8e6, 36, 95) : null;
 
-    this.camera = new THREE.PerspectiveCamera(68, initW / initH, 0.1, 140);
+    this.currentFov = this.settings.camera.fov;
+    this.currentCamDist = this.settings.camera.cameraDistance;
+    this.camera = new THREE.PerspectiveCamera(this.currentFov, initW / initH, 0.1, 140);
+    this.scene.add(this.camera);
 
     const hemi = new THREE.HemisphereLight(0xdceeff, 0x4f684c, 1.0);
     this.scene.add(hemi);
@@ -280,7 +379,6 @@ export class BedWarsEngine {
     sun.castShadow = false;
     this.scene.add(sun);
 
-    // One flat vertex-colored 64x64 checker ground (1 draw call, zero textures)
     this.groundGeo = buildCheckerGroundGeometry();
     this.groundMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const groundMesh = new THREE.Mesh(this.groundGeo, this.groundMat);
@@ -288,42 +386,94 @@ export class BedWarsEngine {
     groundMesh.receiveShadow = false;
     this.scene.add(groundMesh);
 
-    // Shared flat-color materials (1 per color)
     this.blueMat = new THREE.MeshLambertMaterial({ color: 0x2f7cf6 });
     this.redMat = new THREE.MeshLambertMaterial({ color: 0xe5484d });
     this.whiteFlashMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    this.visorMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
+    this.swordMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
+    this.hiltMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
     this.hpBgMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
     this.hpFillMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
 
-    this.charGeos = {
+    this.rigGeos = {
       head: new THREE.BoxGeometry(0.46, 0.46, 0.46),
-      torso: new THREE.BoxGeometry(0.48, 0.64, 0.28),
-      limb: new THREE.BoxGeometry(0.2, 0.66, 0.22),
+      visor: new THREE.BoxGeometry(0.32, 0.1, 0.05),
+      torso: new THREE.BoxGeometry(0.48, 0.68, 0.26),
+      arm: new THREE.BoxGeometry(0.2, 0.64, 0.2),
+      leg: new THREE.BoxGeometry(0.21, 0.68, 0.22),
+      swordHilt: new THREE.BoxGeometry(0.08, 0.18, 0.08),
+      swordBlade: new THREE.BoxGeometry(0.09, 0.52, 0.04),
     };
 
-    this.playerRig = buildBlockyCharacter(this.blueMat, this.charGeos);
+    this.playerRig = buildArticulatedRig(this.blueMat, this.visorMat, this.rigGeos, true, this.swordMat, this.hiltMat);
     this.scene.add(this.playerRig.root);
 
-    this.botRig = buildBlockyCharacter(this.redMat, this.charGeos);
+    // Lightweight first-person arm + sword attached to camera
+    this.fpArmGroup = new THREE.Group();
+    const fpArm = new THREE.Mesh(this.rigGeos.arm, this.blueMat);
+    fpArm.rotation.set(-0.9, 0.15, 0.12);
+    const fpBlade = new THREE.Mesh(this.rigGeos.swordBlade, this.swordMat);
+    fpBlade.position.set(-0.04, 0.34, -0.26);
+    fpBlade.rotation.set(-0.45, 0.1, 0.15);
+    this.fpArmGroup.add(fpArm, fpBlade);
+    this.fpArmGroup.scale.setScalar(0.82);
+    this.fpArmGroup.position.set(0.42, -0.45, -0.62);
+    this.fpArmGroup.visible = this.settings.camera.perspective === 'first';
+    this.camera.add(this.fpArmGroup);
+
+    this.botRig = buildArticulatedRig(this.redMat, this.visorMat, this.rigGeos, false);
     this.scene.add(this.botRig.root);
 
-    // Lightweight 3D HP indicator bar above bot head (zero DOM updates, zero textures)
     this.hpBgGeo = new THREE.PlaneGeometry(1.1, 0.14);
     this.hpFillGeo = new THREE.PlaneGeometry(1.02, 0.08);
     this.botHpGroup = new THREE.Group();
-    this.botHpGroup.position.set(0, 2.15, 0);
+    this.botHpGroup.position.set(0, 2.25, 0);
     const hpBg = new THREE.Mesh(this.hpBgGeo, this.hpBgMat);
     this.botHpFill = new THREE.Mesh(this.hpFillGeo, this.hpFillMat);
     this.botHpFill.position.z = 0.01;
     this.botHpGroup.add(hpBg, this.botHpFill);
     this.botRig.root.add(this.botHpGroup);
 
-    this.syncVisuals();
+    this.applySettings(this.settings);
+    this.syncVisuals(0);
     this.bindEvents();
     this.emitSnapshot(true);
 
     this.lastTime = performance.now();
     this.scheduleNextTick();
+  }
+
+  applySettings(next: SandboxSettings): void {
+    const prevPerspective = this.settings.camera.perspective;
+    this.settings = sanitizeSettings(next);
+
+    // Renderer & fog
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.camera.pixelRatioCap));
+    this.scene.fog = this.settings.camera.fogEnabled ? new THREE.Fog(0x88b8e6, 36, 95) : null;
+
+    if (prevPerspective !== this.settings.camera.perspective) {
+      this.camPitch = this.settings.camera.perspective === 'first' ? 0 : 0.28;
+    }
+
+    // Audio
+    sfx.muted = this.settings.audio.muted;
+    sfx.masterVolume = this.settings.audio.masterVolume;
+
+    this.emitSnapshot(true);
+  }
+
+  setModalOpen(open: boolean): void {
+    this.modalOpen = open;
+    if (open) {
+      this.keys.clear();
+      this.joyX = 0;
+      this.joyY = 0;
+      this.virtualJump = false;
+      this.virtualSprintHeld = false;
+      this.virtualCrouchHeld = false;
+      this.dragLookActive = false;
+      this.lookPointerId = null;
+    }
   }
 
   setJoystickMove(x: number, y: number): void {
@@ -335,27 +485,76 @@ export class BedWarsEngine {
     this.virtualJump = down;
   }
 
+  setVirtualSprint(down: boolean): void {
+    if (this.settings.controls.sprintMode === 'toggle') {
+      if (down) {
+        this.sprintToggled = !this.sprintToggled;
+        this.emitSnapshot(true);
+      }
+    } else {
+      this.virtualSprintHeld = down;
+    }
+  }
+
+  setVirtualCrouch(down: boolean): void {
+    if (this.settings.controls.crouchMode === 'toggle') {
+      if (down) {
+        this.crouchToggled = !this.crouchToggled;
+        this.emitSnapshot(true);
+      }
+    } else {
+      this.virtualCrouchHeld = down;
+    }
+  }
+
   triggerAttack(): void {
-    if (this.attackCooldown > 0) return;
-    this.attackCooldown = MELEE_COOLDOWN;
-    this.swingTimer = 0.18;
-    const res = attemptMeleeHit(this.player, this.bot);
+    if (this.modalOpen || this.attackCooldown > 0) return;
+    this.attackCooldown = this.settings.physics.attackCooldown;
+    this.swingDuration = Math.max(0.14, Math.min(0.28, this.settings.physics.attackCooldown));
+    this.swingTimer = this.swingDuration;
+
+    if (this.settings.audio.combatSfx) sfx.playSwing();
+
+    const res = attemptMeleeHit(this.player, this.bot, this.settings.physics);
     if (res.hit) {
       this.hitMarkerTimer = HITMARKER_DURATION;
-      this.emitSnapshot();
+      this.botFlinch = 1.0;
+      if (this.settings.camera.hitShake) {
+        this.shakeTrauma = Math.min(1, this.shakeTrauma + (res.killed ? 0.65 : 0.35));
+      }
+      if (this.settings.audio.combatSfx) {
+        sfx.playHitEnemy(res.killed);
+      }
+      if (this.settings.audio.haptics && typeof navigator !== 'undefined' && navigator.vibrate) {
+        try {
+          navigator.vibrate(res.killed ? 32 : 16);
+        } catch {
+          // ignore unsupported vibration errors
+        }
+      }
+      this.emitSnapshot(true);
     }
   }
 
   resetArena(): void {
     resetPlayer(this.player);
     resetBot(this.bot, false);
-    this.camPitch = 0.28;
+    this.camPitch = this.settings.camera.perspective === 'first' ? 0 : 0.28;
     this.swingTimer = 0;
     this.attackCooldown = 0;
     this.hitMarkerTimer = 0;
+    this.shakeTrauma = 0;
     this.walkPhase = 0;
+    this.moveBlend = 0;
+    this.sprintBlend = 0;
+    this.crouchBlend = 0;
+    this.airBlend = 0;
+    this.landSquash = 0;
+    this.botFlinch = 0;
+    this.crouchToggled = false;
+    this.sprintToggled = false;
     this.setBotFlash(false);
-    this.syncVisuals();
+    this.syncVisuals(0);
     this.emitSnapshot(true);
   }
 
@@ -368,9 +567,13 @@ export class BedWarsEngine {
       player: { ...this.player },
       bot: { ...this.bot },
       camPitch: this.camPitch,
+      fov: this.currentFov,
       hitMarker: this.hitMarkerTimer > 0,
       drawCalls: this.renderer.info.render.calls,
       texturesLoaded: this.renderer.info.memory.textures,
+      moveBlend: this.moveBlend,
+      swingTimer: this.swingTimer,
+      botFlinch: this.botFlinch,
     };
   }
 
@@ -386,13 +589,20 @@ export class BedWarsEngine {
     this.blueMat.dispose();
     this.redMat.dispose();
     this.whiteFlashMat.dispose();
+    this.visorMat.dispose();
+    this.swordMat.dispose();
+    this.hiltMat.dispose();
     this.hpBgGeo.dispose();
     this.hpBgMat.dispose();
     this.hpFillGeo.dispose();
     this.hpFillMat.dispose();
-    this.charGeos.head.dispose();
-    this.charGeos.torso.dispose();
-    this.charGeos.limb.dispose();
+    this.rigGeos.head.dispose();
+    this.rigGeos.visor.dispose();
+    this.rigGeos.torso.dispose();
+    this.rigGeos.arm.dispose();
+    this.rigGeos.leg.dispose();
+    this.rigGeos.swordHilt.dispose();
+    this.rigGeos.swordBlade.dispose();
     this.renderer.dispose();
   }
 
@@ -404,12 +614,19 @@ export class BedWarsEngine {
       const h = Math.max(1, this.container.clientHeight || window.innerHeight);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.camera.pixelRatioCap));
       this.renderer.setSize(w, h);
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+      if (this.modalOpen) return;
+      if (
+        e.code === 'Space' ||
+        e.code === 'ArrowUp' ||
+        e.code === 'ArrowDown' ||
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight'
+      ) {
         e.preventDefault();
       }
       if (e.code === 'KeyR' && !e.repeat) {
@@ -419,6 +636,16 @@ export class BedWarsEngine {
       if ((e.code === 'KeyF' || e.code === 'KeyJ') && !e.repeat) {
         this.triggerAttack();
         return;
+      }
+      if ((e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
+        if (this.settings.controls.crouchMode === 'toggle') {
+          this.crouchToggled = !this.crouchToggled;
+        }
+      }
+      if ((e.code === 'ControlLeft' || e.code === 'ControlRight') && !e.repeat) {
+        if (this.settings.controls.sprintMode === 'toggle') {
+          this.sprintToggled = !this.sprintToggled;
+        }
       }
       this.keys.add(e.code);
     };
@@ -432,12 +659,14 @@ export class BedWarsEngine {
       this.joyX = 0;
       this.joyY = 0;
       this.virtualJump = false;
+      this.virtualSprintHeld = false;
+      this.virtualCrouchHeld = false;
       this.dragLookActive = false;
       this.lookPointerId = null;
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.target !== canvas) return;
+      if (this.modalOpen || e.target !== canvas) return;
       if (this.dragLookActive && this.lookPointerId !== null && this.lookPointerId !== e.pointerId) return;
       this.dragLookActive = true;
       this.lookPointerId = e.pointerId;
@@ -454,14 +683,26 @@ export class BedWarsEngine {
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (!this.dragLookActive || this.lookPointerId !== e.pointerId) return;
+      if (this.modalOpen || !this.dragLookActive || this.lookPointerId !== e.pointerId) return;
       const dx = e.clientX - this.lastDragX;
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
-      const sens = e.pointerType === 'mouse' ? MOUSE_LOOK_SENS : TOUCH_LOOK_SENS;
+
+      const isMouse = e.pointerType === 'mouse';
+      const sens = isMouse
+        ? BASE_MOUSE_SENS * this.settings.controls.mouseSensitivity
+        : BASE_TOUCH_SENS * this.settings.controls.touchSensitivity;
+      const ySign = this.settings.controls.invertY ? -1 : 1;
+      const isFirst = this.settings.camera.perspective === 'first';
+
       this.player.yaw -= dx * sens;
-      this.camPitch = THREE.MathUtils.clamp(this.camPitch + dy * sens, CAM_MIN_PITCH, CAM_MAX_PITCH);
+      const pitchDelta = isFirst ? -dy * sens * ySign : dy * sens * ySign;
+      this.camPitch = THREE.MathUtils.clamp(
+        this.camPitch + pitchDelta,
+        isFirst ? FP_MIN_PITCH : CAM_MIN_PITCH,
+        isFirst ? FP_MAX_PITCH : CAM_MAX_PITCH,
+      );
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -511,55 +752,172 @@ export class BedWarsEngine {
     if (this.botFlashActive === on) return;
     this.botFlashActive = on;
     const mat = on ? this.whiteFlashMat : this.redMat;
-    for (const part of this.botRig.bodyParts) {
+    for (const part of this.botRig.colorMeshes) {
       part.material = mat;
     }
   }
 
-  private syncVisuals(): void {
+  private syncVisuals(dt: number): void {
     const p = this.player;
+    const horizSpeed = Math.hypot(p.vx, p.vz);
+    const moving = horizSpeed > 0.2;
+
+    if (dt > 0) {
+      this.animTime += dt;
+      this.moveBlend = damp(this.moveBlend, moving ? 1 : 0, 14, dt);
+      this.sprintBlend = damp(this.sprintBlend, p.sprinting ? 1 : 0, 12, dt);
+      this.crouchBlend = damp(this.crouchBlend, p.crouching ? 1 : 0, 16, dt);
+      this.airBlend = damp(this.airBlend, p.onGround ? 0 : 1, 14, dt);
+      this.landSquash = damp(this.landSquash, 0, 14, dt);
+      this.botFlinch = damp(this.botFlinch, 0, 14, dt);
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
+
+      if (moving && p.onGround) {
+        const strideRate = p.sprinting ? 14.5 : p.crouching ? 7.5 : 10.8;
+        this.walkPhase += dt * strideRate;
+        const curSin = Math.sin(this.walkPhase);
+        if (this.settings.audio.movementSfx && ((this.prevStepSin <= 0 && curSin > 0) || (this.prevStepSin >= 0 && curSin < 0))) {
+          sfx.playStep();
+        }
+        this.prevStepSin = curSin;
+      } else {
+        this.prevStepSin = 0;
+      }
+    }
+
+    const isFirstPerson = this.settings.camera.perspective === 'first';
+    this.playerRig.root.visible = !isFirstPerson;
+    this.fpArmGroup.visible = isFirstPerson;
+
+    // Articulated Player Rig Animation
+    const strideAmt = this.moveBlend * (1 - this.airBlend * 0.65) * (0.62 + this.sprintBlend * 0.24 - this.crouchBlend * 0.2);
+    const swingSin = Math.sin(this.walkPhase);
+    const strideBounce = Math.abs(Math.cos(this.walkPhase)) * 0.065 * this.moveBlend * (1 - this.airBlend);
+    const idleBreath = Math.sin(this.animTime * 2.6) * 0.015 * (1 - this.moveBlend);
+
+    // Body pivot compression (crouch + landing squash + walk bounce)
+    const crouchDrop = this.crouchBlend * 0.26;
+    const squashDrop = this.landSquash * 0.16;
     this.playerRig.root.position.set(p.x, p.y, p.z);
     this.playerRig.root.rotation.y = p.yaw;
 
-    // Minimal deterministic limb swing that settles cleanly to 0 when stationary
-    const moving = Math.hypot(p.vx, p.vz) > 0.01 && p.onGround;
-    if (moving) {
-      const s = Math.sin(this.walkPhase) * 0.55;
-      this.playerRig.leftLeg.rotation.x = s;
-      this.playerRig.rightLeg.rotation.x = -s;
-      this.playerRig.leftArm.rotation.x = -s * 0.8;
-    } else {
-      this.playerRig.leftLeg.rotation.x = 0;
-      this.playerRig.rightLeg.rotation.x = 0;
-      this.playerRig.leftArm.rotation.x = 0;
-    }
+    this.playerRig.bodyPivot.position.y = 0.68 - crouchDrop - squashDrop + strideBounce + idleBreath;
+    // Forward torso lean when sprinting/running/crouching
+    const runLean = -0.1 * this.moveBlend - 0.12 * this.sprintBlend - 0.22 * this.crouchBlend;
 
+    // Swing windup -> diagonal slash -> recovery
+    let swingPitch = 0;
+    let swingRoll = 0;
+    let torsoTwist = 0;
     if (this.swingTimer > 0) {
-      const t = this.swingTimer / 0.18;
-      this.playerRig.rightArm.rotation.x = -Math.sin(t * Math.PI) * 1.4;
-    } else {
-      this.playerRig.rightArm.rotation.x = moving ? Math.sin(this.walkPhase) * 0.44 : 0;
+      const progress = 1 - this.swingTimer / Math.max(0.05, this.swingDuration);
+      if (progress < 0.25) {
+        const w = progress / 0.25;
+        swingPitch = 0.55 * w;
+        swingRoll = -0.25 * w;
+        torsoTwist = -0.18 * w;
+      } else {
+        const s = (progress - 0.25) / 0.75;
+        const curve = Math.sin(s * Math.PI);
+        swingPitch = -1.65 * curve;
+        swingRoll = 0.45 * curve;
+        torsoTwist = 0.34 * curve;
+      }
     }
 
-    // Third-person orbit camera behind & above player
+    this.playerRig.bodyPivot.rotation.set(runLean, torsoTwist, 0);
+    this.playerRig.headPivot.rotation.set(-runLean * 0.55, -torsoTwist * 0.4, 0);
+
+    // Legs (with airborne tuck)
+    const airLegFront = this.airBlend * 0.35;
+    const airLegBack = -this.airBlend * 0.25;
+    this.playerRig.leftHip.position.y = 0.68 - crouchDrop * 0.5 - squashDrop * 0.5;
+    this.playerRig.rightHip.position.y = 0.68 - crouchDrop * 0.5 - squashDrop * 0.5;
+    this.playerRig.leftHip.rotation.x = swingSin * strideAmt + airLegFront + this.crouchBlend * 0.24;
+    this.playerRig.rightHip.rotation.x = -swingSin * strideAmt + airLegBack + this.crouchBlend * 0.24;
+
+    // Arms (counter-swing + air lift + attack slash)
+    const idleArmSway = Math.sin(this.animTime * 2.1) * 0.04 * (1 - this.moveBlend);
+    this.playerRig.leftShoulder.rotation.set(
+      -swingSin * strideAmt * 0.9 + this.airBlend * 0.42 + idleArmSway,
+      0,
+      0.06 + this.airBlend * 0.22,
+    );
+    this.playerRig.rightShoulder.rotation.set(
+      swingSin * strideAmt * 0.9 + this.airBlend * 0.42 - idleArmSway + swingPitch,
+      0,
+      -0.06 - this.airBlend * 0.22 + swingRoll,
+    );
+
+    // First-person arm/blade swing + walk bob (responsive X for both portrait & landscape)
+    const fpBaseX = Math.min(0.42, Math.max(0.24, this.camera.aspect * 0.32));
+    const fpBobX = this.settings.camera.viewBobbing ? Math.sin(this.walkPhase) * 0.03 * this.moveBlend : 0;
+    const fpBobY = this.settings.camera.viewBobbing ? Math.abs(Math.cos(this.walkPhase)) * 0.025 * this.moveBlend : 0;
+    this.fpArmGroup.position.set(
+      fpBaseX + fpBobX + swingRoll * 0.22,
+      -0.45 - fpBobY + swingPitch * 0.04,
+      -0.62 - Math.abs(swingPitch) * 0.06,
+    );
+    this.fpArmGroup.rotation.set(swingPitch * 0.55, torsoTwist * 0.5, swingRoll * 0.7);
+
+    // Dynamic FOV & Camera Orbit / First-Person Placement
+    const targetFov =
+      this.settings.camera.fov + (this.settings.camera.sprintFovKick ? this.sprintBlend * 7 : 0);
+    if (dt > 0 && Math.abs(this.currentFov - targetFov) > 0.05) {
+      this.currentFov = damp(this.currentFov, targetFov, 11, dt);
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    } else if (dt === 0) {
+      this.currentFov = targetFov;
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const shake = this.settings.camera.hitShake ? this.shakeTrauma * this.shakeTrauma * 0.09 : 0;
+    const sx = shake > 0 ? (Math.random() * 2 - 1) * shake : 0;
+    const sy = shake > 0 ? (Math.random() * 2 - 1) * shake : 0;
+
+    const targetEyeY = 1.56 - crouchDrop * 1.4 - squashDrop * 0.45;
+    this.eyeOffsetY = dt > 0 ? damp(this.eyeOffsetY, targetEyeY, 16, dt) : targetEyeY;
+    const viewBobY = this.settings.camera.viewBobbing ? Math.abs(Math.cos(this.walkPhase)) * 0.045 * this.moveBlend * (1 - this.airBlend) : 0;
+
     const sinY = Math.sin(p.yaw);
     const cosY = Math.cos(p.yaw);
-    const cosP = Math.cos(this.camPitch);
-    const sinP = Math.sin(this.camPitch);
-    const pivotY = p.y + CAM_PIVOT_Y;
-    const camX = p.x + sinY * cosP * CAM_DIST;
-    const camZ = p.z + cosY * cosP * CAM_DIST;
-    const camY = Math.max(0.45, pivotY + sinP * CAM_DIST);
-    this.camera.position.set(camX, camY, camZ);
-    this.camera.lookAt(p.x - sinY * 1.5, pivotY, p.z - cosY * 1.5);
 
-    // Bot visual + 3D billboarded HP bar
+    if (isFirstPerson) {
+      this.camera.position.set(p.x + sx, p.y + this.eyeOffsetY + viewBobY + sy, p.z);
+      this.camera.rotation.order = 'YXZ';
+      this.camera.rotation.y = p.yaw + sx * 0.25;
+      this.camera.rotation.x = this.camPitch + sy * 0.25;
+      this.camera.rotation.z = 0;
+    } else {
+      this.currentCamDist = dt > 0 ? damp(this.currentCamDist, this.settings.camera.cameraDistance, 12, dt) : this.settings.camera.cameraDistance;
+      const cosP = Math.cos(this.camPitch);
+      const sinP = Math.sin(this.camPitch);
+      const pivotY = p.y + this.eyeOffsetY - 0.12 + viewBobY * 0.5;
+      const camX = p.x + sinY * cosP * this.currentCamDist + sx;
+      const camZ = p.z + cosY * cosP * this.currentCamDist;
+      const camY = Math.max(0.45, pivotY + sinP * this.currentCamDist + sy);
+      this.camera.position.set(camX, camY, camZ);
+      this.camera.lookAt(p.x - sinY * 1.5, pivotY, p.z - cosY * 1.5);
+    }
+
+    // Articulated Bot Rig + Flinch + 3D HP Bar
     const b = this.bot;
     this.botRig.root.visible = b.alive;
     if (b.alive) {
       this.botRig.root.position.set(b.x, b.y, b.z);
-      this.botRig.root.lookAt(p.x, b.y, p.z);
+      this.botRig.root.rotation.y = Math.atan2(-(p.x - b.x), -(p.z - b.z));
       this.setBotFlash(b.hitFlashTimer > 0);
+
+      const botIdle = Math.sin(this.animTime * 2.2 + 1.1) * 0.015;
+      const flinchTilt = this.botFlinch * 0.42;
+      this.botRig.bodyPivot.position.y = 0.68 + botIdle - this.botFlinch * 0.08;
+      this.botRig.bodyPivot.rotation.set(flinchTilt, 0, this.botFlinch * 0.12);
+      this.botRig.leftShoulder.rotation.set(-this.botFlinch * 0.75, 0, 0.08 + this.botFlinch * 0.45);
+      this.botRig.rightShoulder.rotation.set(-this.botFlinch * 0.75, 0, -0.08 - this.botFlinch * 0.45);
+      this.botRig.leftHip.rotation.x = -this.botFlinch * 0.25;
+      this.botRig.rightHip.rotation.x = this.botFlinch * 0.2;
 
       const ratio = Math.max(0.001, b.hp / b.maxHp);
       this.botHpFill.scale.x = ratio;
@@ -573,20 +931,33 @@ export class BedWarsEngine {
     const hitMarker = this.hitMarkerTimer > 0;
     const botHp = this.bot.hp;
     const botAlive = this.bot.alive;
+    const sprinting = this.player.sprinting;
+    const crouching = this.player.crouching;
+    const speed = Math.round(Math.hypot(this.player.vx, this.player.vz) * 10) / 10;
+
     if (
       force ||
       hitMarker !== this.lastEmittedHitMarker ||
       botHp !== this.lastEmittedBotHp ||
-      botAlive !== this.lastEmittedBotAlive
+      botAlive !== this.lastEmittedBotAlive ||
+      sprinting !== this.lastEmittedSprinting ||
+      crouching !== this.lastEmittedCrouching
     ) {
       this.lastEmittedHitMarker = hitMarker;
       this.lastEmittedBotHp = botHp;
       this.lastEmittedBotAlive = botAlive;
+      this.lastEmittedSprinting = sprinting;
+      this.lastEmittedCrouching = crouching;
       this.onStateChange({
         hitMarker,
         botHp,
         botMaxHp: this.bot.maxHp,
         botAlive,
+        sprinting,
+        crouching,
+        speed,
+        posX: Math.round(this.player.x * 10) / 10,
+        posZ: Math.round(this.player.z * 10) / 10,
       });
     }
   }
@@ -639,24 +1010,62 @@ export class BedWarsEngine {
     if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
 
-    const kbRight = (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-    const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const inputRight = Math.max(-1, Math.min(1, kbRight + this.joyX));
-    const inputFwd = Math.max(-1, Math.min(1, kbFwd + this.joyY));
-    const jumpPressed = this.virtualJump || this.keys.has('Space');
+    const kbRight =
+      (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+      (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+    const kbFwd =
+      (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+      (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const inputRight = this.modalOpen ? 0 : Math.max(-1, Math.min(1, kbRight + this.joyX));
+    const inputFwd = this.modalOpen ? 0 : Math.max(-1, Math.min(1, kbFwd + this.joyY));
+    const jumpPressed = !this.modalOpen && (this.virtualJump || this.keys.has('Space'));
 
-    stepPlayer(this.player, inputRight, inputFwd, jumpPressed, dt);
+    const crouchPressed =
+      !this.modalOpen &&
+      (this.settings.controls.crouchMode === 'toggle'
+        ? this.crouchToggled
+        : this.virtualCrouchHeld || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC'));
+
+    const sprintPressed =
+      !this.modalOpen &&
+      (this.settings.controls.sprintMode === 'auto'
+        ? true
+        : this.settings.controls.sprintMode === 'toggle'
+          ? this.sprintToggled
+          : this.virtualSprintHeld || this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+
+    stepPlayer(
+      this.player,
+      {
+        right: inputRight,
+        forward: inputFwd,
+        jump: jumpPressed,
+        sprint: sprintPressed,
+        crouch: crouchPressed,
+      },
+      dt,
+      this.settings.physics,
+    );
     resolvePlayerBotCollision(this.player, this.bot);
 
-    if (Math.hypot(this.player.vx, this.player.vz) > 0.01 && this.player.onGround) {
-      this.walkPhase += dt * 11;
-    } else {
-      this.walkPhase = 0;
+    if (this.player.justJumped && this.settings.audio.movementSfx) {
+      sfx.playJump();
+    }
+    if (this.player.justLanded) {
+      this.landSquash = 1.0;
+      if (this.settings.audio.movementSfx) sfx.playLand();
     }
 
-    const botRespawned = stepBot(this.bot, dt);
-    this.syncVisuals();
+    const botRespawned = stepBot(this.bot, dt, this.settings.physics);
+    this.syncVisuals(dt);
 
+    if (this.settings.hud.showTelemetry) {
+      this.telemetryAccum += dt;
+      if (this.telemetryAccum >= 0.15) {
+        this.telemetryAccum = 0;
+        this.emitSnapshot(true);
+      }
+    }
     if (botRespawned || this.hitMarkerTimer === 0) {
       this.emitSnapshot();
     }

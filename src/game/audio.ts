@@ -1,9 +1,10 @@
 class SoundEngine {
   private ctx: AudioContext | null = null;
   muted = false;
+  masterVolume = 0.75;
 
   private ensureContext(): AudioContext | null {
-    if (this.muted) return null;
+    if (this.muted || this.masterVolume <= 0.001) return null;
     if (!this.ctx && typeof window !== 'undefined') {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AC) {
@@ -34,6 +35,7 @@ class SoundEngine {
   ) {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const scaledPeak = Math.max(0.0002, gainPeak * this.masterVolume);
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -43,7 +45,7 @@ class SoundEngine {
       osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
     }
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(gainPeak, now + 0.01);
+    gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -54,6 +56,7 @@ class SoundEngine {
   private noise(duration: number, gainPeak = 0.1, filterFreq = 800) {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const scaledPeak = Math.max(0.0002, gainPeak * this.masterVolume);
     const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * duration));
     const buf = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
     const data = buf.getChannelData(0);
@@ -66,7 +69,7 @@ class SoundEngine {
     filter.type = 'lowpass';
     filter.frequency.value = filterFreq;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(gainPeak, ctx.currentTime);
+    gain.gain.setValueAtTime(scaledPeak, ctx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + duration);
     src.connect(filter);
     filter.connect(gain);
@@ -80,6 +83,11 @@ class SoundEngine {
 
   playJump() {
     this.tone(this.randPitch(190), this.randPitch(380), 0.11, 'sine', 0.08);
+  }
+
+  playLand() {
+    this.noise(0.06, 0.055, this.randPitch(340, 0.12));
+    this.tone(this.randPitch(130), 75, 0.07, 'triangle', 0.05);
   }
 
   playPlaceBlock() {
