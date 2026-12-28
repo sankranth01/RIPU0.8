@@ -3,6 +3,7 @@ import { RotateCcw, Settings } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { VirtualJoystick } from './components/VirtualJoystick';
 import { BedWarsEngine, SandboxSnapshot } from './game/engine';
+import { PHYSICS } from './game/sandboxLogic';
 import {
   SandboxSettings,
   loadSandboxSettings,
@@ -11,14 +12,22 @@ import {
 
 const INITIAL_SNAPSHOT: SandboxSnapshot = {
   hitMarker: false,
-  botHp: 20,
-  botMaxHp: 20,
+  playerHp: PHYSICS.maxHp,
+  playerMaxHp: PHYSICS.maxHp,
+  playerAlive: true,
+  playerBlocks: PHYSICS.spawnBlocks,
+  playerDeaths: 0,
+  botHp: PHYSICS.maxHp,
+  botMaxHp: PHYSICS.maxHp,
   botAlive: true,
+  botState: 'ENGAGE',
+  botBlocks: PHYSICS.spawnBlocks,
+  botDeaths: 0,
   sprinting: false,
   crouching: false,
   speed: 0,
   posX: 0,
-  posZ: 0,
+  posZ: 7,
 };
 
 interface DynamicCrosshairProps {
@@ -112,6 +121,8 @@ export default function App() {
   const [fps, setFps] = useState(0);
   const [jumpActive, setJumpActive] = useState(false);
   const [attackActive, setAttackActive] = useState(false);
+  const [placeActive, setPlaceActive] = useState(false);
+  const [breakActive, setBreakActive] = useState(false);
   const [sprintPressed, setSprintPressed] = useState(false);
   const [crouchPressed, setCrouchPressed] = useState(false);
 
@@ -121,6 +132,8 @@ export default function App() {
     crouchPointerRef.current = null;
     setJumpActive(false);
     setAttackActive(false);
+    setPlaceActive(false);
+    setBreakActive(false);
     setSprintPressed(false);
     setCrouchPressed(false);
     engineRef.current?.setVirtualJump(false);
@@ -221,6 +234,30 @@ export default function App() {
     setAttackActive(false);
   };
 
+  const handlePlaceDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setPlaceActive(true);
+    engineRef.current?.triggerPlaceBlock();
+  };
+
+  const handlePlaceUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setPlaceActive(false);
+  };
+
+  const handleBreakDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setBreakActive(true);
+    engineRef.current?.triggerBreakBlock();
+  };
+
+  const handleBreakUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setBreakActive(false);
+  };
+
   const handleSprintDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
@@ -283,33 +320,37 @@ export default function App() {
       />
 
       <div className="fixed inset-0 z-10 pointer-events-none select-none">
-        {(settings.hud.showFps || settings.hud.showTelemetry) && (
-          <div className="fixed top-2.5 left-3 flex flex-col gap-0.5 pointer-events-none">
-            {settings.hud.showFps && (
-              <div
-                data-testid="sandbox-fps"
-                className="font-mono-num text-xs font-semibold text-white/95 hud-text-shadow"
-              >
-                FPS {fps > 0 ? fps : '--'}
-              </div>
-            )}
-            {settings.hud.showTelemetry && (
-              <div
-                data-testid="sandbox-telemetry"
-                className="font-mono-num text-[11px] font-semibold text-slate-100/90 hud-text-shadow"
-              >
-                {snap.speed.toFixed(1)} m/s · X {snap.posX.toFixed(1)} · Z {snap.posZ.toFixed(1)}
-              </div>
-            )}
+        <div className="fixed top-2.5 left-3 flex flex-col gap-0.5 pointer-events-none">
+          {settings.hud.showFps && (
+            <div
+              data-testid="sandbox-fps"
+              className="font-mono-num text-xs font-semibold text-white/95 hud-text-shadow"
+            >
+              FPS {fps > 0 ? fps : '--'}
+            </div>
+          )}
+          <div
+            data-testid="sandbox-player-hp"
+            className="font-mono-num text-xs font-bold text-sky-100 hud-text-shadow"
+          >
+            {snap.playerAlive ? `YOU ${snap.playerHp}/${snap.playerMaxHp}` : 'YOU RESPAWNING'}
           </div>
-        )}
+          {settings.hud.showTelemetry && (
+            <div
+              data-testid="sandbox-telemetry"
+              className="font-mono-num text-[11px] font-semibold text-slate-100/90 hud-text-shadow"
+            >
+              {snap.speed.toFixed(1)} m/s · X {snap.posX.toFixed(1)} · Z {snap.posZ.toFixed(1)}
+            </div>
+          )}
+        </div>
 
         {settings.hud.showBotHp && (
           <div
             data-testid="sandbox-bot-hp"
             className="fixed top-14 sm:top-2.5 left-1/2 -translate-x-1/2 font-mono-num text-xs font-bold text-white/95 hud-text-shadow pointer-events-none whitespace-nowrap"
           >
-            {snap.botAlive ? `BOT ${snap.botHp}/${snap.botMaxHp}` : 'BOT RESPAWNING'}
+            {snap.botAlive ? `BOT ${snap.botHp}/${snap.botMaxHp} · ${snap.botState}` : `BOT ${snap.botState}`}
           </div>
         )}
 
@@ -374,69 +415,111 @@ export default function App() {
             leftHanded ? 'left-4 items-start' : 'right-4 items-end'
           }`}
         >
-          {(showSprintBtn || showCrouchBtn) && (
-            <div
-              className={`flex items-center gap-2 pointer-events-none ${
-                leftHanded ? 'flex-row-reverse' : 'flex-row'
+          <div
+            className={`flex items-center gap-2 pointer-events-none ${
+              leftHanded ? 'flex-row-reverse' : 'flex-row'
+            }`}
+          >
+            {showSprintBtn && (
+              <button
+                type="button"
+                data-testid="sandbox-sprint-btn"
+                aria-label="Sprint"
+                aria-pressed={sprintIsActive}
+                onPointerDown={handleSprintDown}
+                onPointerUp={handleSprintUp}
+                onPointerCancel={handleSprintUp}
+                onLostPointerCapture={() => {
+                  if (sprintPointerRef.current !== null) {
+                    sprintPointerRef.current = null;
+                    setSprintPressed(false);
+                    engineRef.current?.setVirtualSprint(false);
+                  }
+                }}
+                onTouchStart={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`pointer-events-auto touch-none select-none min-w-[60px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
+                  sprintIsActive
+                    ? 'bg-emerald-500/85 border-emerald-100 scale-95'
+                    : 'bg-slate-950/65 border-white/50'
+                }`}
+              >
+                SPRINT
+              </button>
+            )}
+
+            {showCrouchBtn && (
+              <button
+                type="button"
+                data-testid="sandbox-crouch-btn"
+                aria-label="Crouch"
+                aria-pressed={crouchIsActive}
+                onPointerDown={handleCrouchDown}
+                onPointerUp={handleCrouchUp}
+                onPointerCancel={handleCrouchUp}
+                onLostPointerCapture={() => {
+                  if (crouchPointerRef.current !== null) {
+                    crouchPointerRef.current = null;
+                    setCrouchPressed(false);
+                    engineRef.current?.setVirtualCrouch(false);
+                  }
+                }}
+                onTouchStart={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`pointer-events-auto touch-none select-none min-w-[64px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
+                  crouchIsActive
+                    ? 'bg-amber-500/85 border-amber-100 scale-95'
+                    : 'bg-slate-950/65 border-white/50'
+                }`}
+              >
+                CROUCH
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="sandbox-break-btn"
+              aria-label="Break Block"
+              onPointerDown={handleBreakDown}
+              onPointerUp={handleBreakUp}
+              onPointerCancel={handleBreakUp}
+              onPointerLeave={handleBreakUp}
+              onTouchStart={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`pointer-events-auto touch-none select-none min-w-[56px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
+                breakActive
+                  ? 'bg-orange-500 border-orange-100 scale-95'
+                  : 'bg-slate-950/65 border-white/50'
               }`}
             >
-              {showSprintBtn && (
-                <button
-                  type="button"
-                  data-testid="sandbox-sprint-btn"
-                  aria-label="Sprint"
-                  aria-pressed={sprintIsActive}
-                  onPointerDown={handleSprintDown}
-                  onPointerUp={handleSprintUp}
-                  onPointerCancel={handleSprintUp}
-                  onLostPointerCapture={() => {
-                    if (sprintPointerRef.current !== null) {
-                      sprintPointerRef.current = null;
-                      setSprintPressed(false);
-                      engineRef.current?.setVirtualSprint(false);
-                    }
-                  }}
-                  onTouchStart={(e) => e.stopPropagation()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className={`pointer-events-auto touch-none select-none min-w-[66px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
-                    sprintIsActive
-                      ? 'bg-emerald-500/85 border-emerald-100 scale-95'
-                      : 'bg-slate-950/65 border-white/50'
-                  }`}
-                >
-                  SPRINT
-                </button>
-              )}
+              BREAK
+            </button>
 
-              {showCrouchBtn && (
-                <button
-                  type="button"
-                  data-testid="sandbox-crouch-btn"
-                  aria-label="Crouch"
-                  aria-pressed={crouchIsActive}
-                  onPointerDown={handleCrouchDown}
-                  onPointerUp={handleCrouchUp}
-                  onPointerCancel={handleCrouchUp}
-                  onLostPointerCapture={() => {
-                    if (crouchPointerRef.current !== null) {
-                      crouchPointerRef.current = null;
-                      setCrouchPressed(false);
-                      engineRef.current?.setVirtualCrouch(false);
-                    }
-                  }}
-                  onTouchStart={(e) => e.stopPropagation()}
-                  onContextMenu={(e) => e.preventDefault()}
-                  className={`pointer-events-auto touch-none select-none min-w-[68px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
-                    crouchIsActive
-                      ? 'bg-amber-500/85 border-amber-100 scale-95'
-                      : 'bg-slate-950/65 border-white/50'
-                  }`}
-                >
-                  CROUCH
-                </button>
-              )}
-            </div>
-          )}
+            <button
+              type="button"
+              data-testid="sandbox-place-btn"
+              aria-label="Place Block"
+              onPointerDown={handlePlaceDown}
+              onPointerUp={handlePlaceUp}
+              onPointerCancel={handlePlaceUp}
+              onPointerLeave={handlePlaceUp}
+              onTouchStart={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              className={`relative pointer-events-auto touch-none select-none min-w-[64px] h-[44px] px-2.5 rounded-xl border-2 text-white text-[11px] font-bold tracking-wide cursor-pointer whitespace-nowrap ${
+                placeActive
+                  ? 'bg-amber-400 text-slate-950 border-white scale-95'
+                  : 'bg-slate-950/70 border-amber-300/75'
+              }`}
+            >
+              <span>PLACE</span>
+              <span
+                data-testid="sandbox-block-count"
+                className="ml-1 font-mono-num text-[10px] font-extrabold text-amber-300"
+              >
+                {snap.playerBlocks}
+              </span>
+            </button>
+          </div>
 
           <div
             className={`flex items-end gap-3 pointer-events-none ${

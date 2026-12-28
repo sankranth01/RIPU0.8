@@ -1,169 +1,215 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ARENA_HALF_SIZE,
-  BOT_MAX_HP,
-  BOT_RESPAWN_DELAY,
+  ArenaWorld,
+  BOT,
   BOT_SPAWN,
-  MOVE_SPEED,
-  PLAYER_HALF_W,
+  PHYSICS,
   PLAYER_SPAWN,
-  attemptMeleeHit,
-  createInitialBot,
-  createInitialPlayer,
-  resetBot,
-  resetPlayer,
-  resolvePlayerBotCollision,
-  stepBot,
-  stepPlayer,
+  createBotRuntime,
+  createFighter,
+  createRayHit,
+  resetFighter,
+  resolveFighterCollision,
+  stepBotAI,
+  stepFighter,
+  tryMeleeAttack,
+  tryRaycastBreakBlock,
+  tryRaycastPlaceBlock,
 } from './sandboxLogic.ts';
-import { DEFAULT_PHYSICS, sanitizeSettings } from './sandboxSettings.ts';
+import { sanitizeSettings } from './sandboxSettings.ts';
 
-test('player accelerates instantly, sprints/crouches accurately, and stops with zero jitter at rest', () => {
-  const p = createInitialPlayer();
-  stepPlayer(p, { right: 0, forward: 1, jump: false, sprint: false, crouch: false }, 0.016);
-  assert.equal(p.vz, -MOVE_SPEED);
-  assert.equal(p.sprinting, false);
+const IDLE = { right: 0, forward: 0, jump: false, sprint: false, crouch: false };
 
-  stepPlayer(p, { right: 0, forward: 1, jump: false, sprint: true, crouch: false }, 0.016);
+test('player and bot use identical locked PHYSICS constants and stop cleanly', () => {
+  const world = new ArenaWorld();
+  const p = createFighter('player', PLAYER_SPAWN);
+  stepFighter(world, p, { right: 0, forward: 1, jump: false, sprint: false, crouch: false }, 0.016);
+  assert.equal(p.vz, -PHYSICS.walkSpeed);
+
+  stepFighter(world, p, { right: 0, forward: 1, jump: false, sprint: true, crouch: false }, 0.016);
   assert.equal(p.sprinting, true);
-  assert.ok(Math.abs(p.vz) > MOVE_SPEED);
+  assert.equal(p.vz, -PHYSICS.sprintSpeed);
 
-  stepPlayer(p, { right: 0, forward: 1, jump: false, sprint: true, crouch: true }, 0.016);
+  stepFighter(world, p, { right: 0, forward: 1, jump: false, sprint: true, crouch: true }, 0.016);
   assert.equal(p.crouching, true);
   assert.equal(p.sprinting, false);
-  assert.ok(Math.abs(p.vz) < MOVE_SPEED);
+  assert.equal(p.vz, -PHYSICS.crouchSpeed);
 
-  stepPlayer(p, { right: 0, forward: 0, jump: false, sprint: false, crouch: false }, 0.016);
+  stepFighter(world, p, IDLE, 0.016);
   assert.equal(p.vx, 0);
   assert.equal(p.vz, 0);
   assert.equal(p.y, 0);
-  assert.equal(p.vy, 0);
 });
 
-test('jump rises under gravity and sets justLanded cleanly at y=0 with no bounce', () => {
-  const p = createInitialPlayer();
-  stepPlayer(p, 0, 0, true, 0.016);
-  assert.equal(p.onGround, false);
-  assert.equal(p.justJumped, true);
-  assert.ok(p.y > 0);
+test('competitive bot bridges 4-block gap and beats an idle player using identical physics', () => {
+  const world = new ArenaWorld();
+  const player = createFighter('player', PLAYER_SPAWN);
+  const bot = createFighter('bot', BOT_SPAWN);
+  const rt = createBotRuntime(42);
 
-  let landedSeen = false;
-  for (let i = 0; i < 120; i++) {
-    stepPlayer(p, 0, 0, false, 0.016);
-    if (p.justLanded) landedSeen = true;
-  }
-  assert.equal(landedSeen, true);
-  assert.equal(p.onGround, true);
-  assert.equal(p.y, 0);
-  assert.equal(p.vy, 0);
-});
+  let bridged = false;
+  let playerKilled = false;
 
-test('player stays clamped inside 64x64 arena bounds', () => {
-  const p = createInitialPlayer();
   for (let i = 0; i < 600; i++) {
-    stepPlayer(p, 0, 1, false, 0.05);
+    const ai = stepBotAI(world, bot, player, rt, 0.016);
+    if (rt.state === 'BRIDGE' || ai.placedBlock) bridged = true;
+    stepFighter(world, bot, ai.input, 0.016);
+    stepFighter(world, player, IDLE, 0.016);
+    resolveFighterCollision(player, bot);
+    if (!player.alive) {
+      playerKilled = true;
+      break;
+    }
   }
-  assert.equal(p.z, -(ARENA_HALF_SIZE - PLAYER_HALF_W));
-  assert.equal(p.vz, 0);
+
+  assert.equal(bridged, true);
+  assert.equal(playerKilled, true);
+  assert.ok(player.deaths >= 1);
+  assert.ok(bot.blocks < PHYSICS.spawnBlocks);
 });
 
-test('bot receives horizontal + vertical knockback and settles cleanly on ground', () => {
-  const p = createInitialPlayer();
-  const b = createInitialBot();
-  assert.equal(Math.hypot(b.x - p.x, b.z - p.z), 8);
+test('bot jumps <=3 block gap cleanly without needing blocks', () => {
+  const world = new ArenaWorld();
+  const player = createFighter('player', { x: 4, y: 0, z: 4, yaw: 0 });
+  const bot = createFighter('bot', { x: 4, y: 0, z: -4, yaw: Math.PI });
+  bot.blocks = 0; // Force jump-crossing on the 3-block lane (x = 4, gap z = -1..1)
+  const rt = createBotRuntime(99);
 
-  assert.deepEqual(attemptMeleeHit(p, b), { hit: false, killed: false });
-  assert.equal(b.hp, BOT_MAX_HP);
+  let jumped = false;
+  let reachedPlayerPlatform = false;
 
-  p.z = b.z + 2.5;
-  p.yaw = 0;
-  assert.equal(attemptMeleeHit(p, b).hit, true);
-  assert.ok(b.hp < BOT_MAX_HP);
-  assert.ok(b.hitFlashTimer > 0);
-  assert.ok(b.vz < 0);
-  assert.ok(b.vy > 0);
-  assert.equal(b.onGround, false);
-
-  for (let i = 0; i < 120; i++) {
-    stepBot(b, 0.016);
+  for (let i = 0; i < 300; i++) {
+    const ai = stepBotAI(world, bot, player, rt, 0.016);
+    if (ai.input.jump) jumped = true;
+    stepFighter(world, bot, ai.input, 0.016);
+    if (bot.alive && bot.z >= 2 && bot.onGround) {
+      reachedPlayerPlatform = true;
+      break;
+    }
   }
-  assert.equal(b.onGround, true);
-  assert.equal(b.y, 0);
-  assert.equal(b.vx, 0);
-  assert.equal(b.vz, 0);
 
-  p.yaw = Math.PI;
-  const hpBefore = b.hp;
-  assert.deepEqual(attemptMeleeHit(p, b), { hit: false, killed: false });
-  assert.equal(b.hp, hpBefore);
+  assert.equal(jumped, true);
+  assert.equal(reachedPlayerPlatform, true);
+  assert.equal(bot.alive, true);
 });
 
-test('bot hit -> death -> respawn loop is stable across 25 consecutive repeats', () => {
-  const p = createInitialPlayer();
-  const b = createInitialBot();
+test('bot ring-outs an edge-near idle player into void', () => {
+  const world = new ArenaWorld();
+  // Place player near the +Z void edge of Player island (edge at z = 14.0)
+  const player = createFighter('player', { x: 0, y: 0, z: 13.4, yaw: 0 });
+  const bot = createFighter('bot', { x: 0, y: 0, z: 8.5, yaw: Math.PI });
+  const rt = createBotRuntime(7);
 
-  for (let cycle = 1; cycle <= 25; cycle++) {
-    p.x = b.x;
-    p.z = b.z + 2.0;
-    p.yaw = 0;
+  let ringedOut = false;
+  for (let i = 0; i < 450; i++) {
+    const ai = stepBotAI(world, bot, player, rt, 0.016);
+    stepFighter(world, bot, ai.input, 0.016);
+    stepFighter(world, player, IDLE, 0.016);
+    if (!player.alive && player.y < PHYSICS.voidY) {
+      ringedOut = true;
+      break;
+    }
+  }
+
+  assert.equal(ringedOut, true);
+});
+
+test('bot clutches with block placement when knocked toward void', () => {
+  let clutched = false;
+
+  for (let seed = 1; seed <= 10 && !clutched; seed++) {
+    const world = new ArenaWorld();
+    const player = createFighter('player', { x: 0, y: 0, z: 10.2, yaw: Math.PI });
+    const bot = createFighter('bot', { x: 0, y: 0, z: 13.4, yaw: Math.PI });
+    const rt = createBotRuntime(seed);
+
+    // Sprint-hit bot off the +Z edge at z = 14
+    player.sprinting = true;
+    player.sprintHitReady = true;
+    const hitRes = tryMeleeAttack(player, bot);
+    assert.equal(hitRes.hit, true);
+    assert.equal(hitRes.sprintCrit, true);
+
+    for (let i = 0; i < 180; i++) {
+      const ai = stepBotAI(world, bot, player, rt, 0.016);
+      stepFighter(world, bot, ai.input, 0.016);
+      if (rt.clutchCount > 0 && bot.alive && bot.onGround && bot.y >= -2) {
+        clutched = true;
+        break;
+      }
+    }
+  }
+
+  assert.equal(clutched, true);
+});
+
+test('bot disengages below 6 HP and handles 20 respawn cycles cleanly', () => {
+  const world = new ArenaWorld();
+  const player = createFighter('player', { x: 0, y: 0, z: 6, yaw: 0 });
+  const bot = createFighter('bot', { x: 0, y: 0, z: 3, yaw: Math.PI });
+  const rt = createBotRuntime(123);
+
+  bot.hp = BOT.disengageHp - 1;
+  let sawDisengage = false;
+  for (let i = 0; i < 20; i++) {
+    const ai = stepBotAI(world, bot, player, rt, 0.05);
+    stepFighter(world, bot, ai.input, 0.05);
+    if (rt.state === 'DISENGAGE') sawDisengage = true;
+  }
+  assert.equal(sawDisengage, true);
+
+  for (let cycle = 1; cycle <= 20; cycle++) {
+    resetFighter(bot, false);
+    player.x = bot.x;
+    player.z = bot.z + 2.0;
+    player.yaw = 0;
 
     let killed = false;
-    for (let swings = 0; swings < 10 && !killed; swings++) {
-      const res = attemptMeleeHit(p, b);
+    for (let s = 0; s < 10 && !killed; s++) {
+      player.attackCooldown = 0;
+      const res = tryMeleeAttack(player, bot);
       assert.equal(res.hit, true);
       killed = res.killed;
-      stepBot(b, 0.05);
     }
-
     assert.equal(killed, true);
-    assert.equal(b.alive, false);
-    assert.equal(b.hp, 0);
-    assert.equal(b.deaths, cycle);
+    assert.equal(bot.alive, false);
 
-    stepBot(b, BOT_RESPAWN_DELAY - 0.1);
-    assert.equal(b.alive, false);
+    const aiDead = stepBotAI(world, bot, player, rt, 0.05);
+    assert.equal(rt.state, 'RESPAWN');
+    assert.equal(aiDead.swung, false);
 
-    const respawned = stepBot(b, 0.2);
-    assert.equal(respawned, true);
-    assert.equal(b.alive, true);
-    assert.equal(b.hp, BOT_MAX_HP);
-    assert.equal(b.x, BOT_SPAWN.x);
-    assert.equal(b.z, BOT_SPAWN.z);
-    assert.equal(b.vx, 0);
-    assert.equal(b.vy, 0);
-    assert.equal(b.vz, 0);
-    assert.equal(b.hitFlashTimer, 0);
-    assert.equal(b.respawns, cycle);
+    stepFighter(world, bot, IDLE, PHYSICS.respawnDelay - 0.1);
+    assert.equal(bot.alive, false);
+    const resp = stepFighter(world, bot, IDLE, 0.2);
+    assert.equal(resp.respawned, true);
+    assert.equal(bot.alive, true);
+    assert.equal(bot.hp, PHYSICS.maxHp);
+    assert.equal(bot.blocks, PHYSICS.spawnBlocks);
+    assert.equal(bot.respawns, cycle);
   }
 });
 
-test('resetPlayer, collision separation, and settings sanitization clamp safely', () => {
-  const p = createInitialPlayer();
-  const b = createInitialBot();
-  p.x = b.x + 0.1;
-  p.z = b.z + 0.2;
-  resolvePlayerBotCollision(p, b);
-  assert.ok(Math.abs(p.x - b.x) >= 0.7 || Math.abs(p.z - b.z) >= 0.7);
+test('raycast place/break updates block count cleanly and settings contain no physics fields', () => {
+  const world = new ArenaWorld();
+  const player = createFighter('player', { x: 0, y: 0, z: 7, yaw: 0 });
+  const bot = createFighter('bot', BOT_SPAWN);
+  const hit = createRayHit();
 
-  resetPlayer(p);
-  resetBot(b);
-  assert.deepEqual(
-    { x: p.x, y: p.y, z: p.z, vx: p.vx, vy: p.vy, vz: p.vz },
-    { x: PLAYER_SPAWN.x, y: 0, z: PLAYER_SPAWN.z, vx: 0, vy: 0, vz: 0 },
-  );
+  // Look downward toward floor in front of player
+  const placed = tryRaycastPlaceBlock(world, player, bot, 0, 1.56, 7, 0, -0.7, -0.7, hit);
+  assert.ok(placed !== null);
+  assert.equal(player.blocks, PHYSICS.spawnBlocks - 1);
+  assert.equal(world.isPlaced(placed.x, placed.y, placed.z), true);
 
+  const broken = tryRaycastBreakBlock(world, player, 0, 1.56, 7, 0, -0.7, -0.7, hit);
+  assert.deepEqual(broken, placed);
+  assert.equal(world.isPlaced(placed.x, placed.y, placed.z), false);
+
+  // Settings lock: ignore injected physics properties
   const sanitized = sanitizeSettings({
-    controls: { touchSensitivity: 99, leftHanded: true, sprintMode: 'toggle' },
-    camera: { fov: 10, perspective: 'first' },
-    physics: { walkSpeed: 500, knockbackVertical: -4 },
-  });
-  assert.equal(sanitized.controls.touchSensitivity, 2.5);
-  assert.equal(sanitized.controls.leftHanded, true);
-  assert.equal(sanitized.controls.sprintMode, 'toggle');
-  assert.equal(sanitized.camera.fov, 60);
-  assert.equal(sanitized.camera.perspective, 'first');
-  assert.equal(sanitized.physics.walkSpeed, 11.0);
-  assert.equal(sanitized.physics.knockbackVertical, 0.0);
-  assert.equal(sanitized.physics.gravity, DEFAULT_PHYSICS.gravity);
+    controls: { leftHanded: true },
+    physics: { walkSpeed: 99 },
+  }) as unknown as Record<string, unknown>;
+  assert.equal('physics' in sanitized, false);
 });

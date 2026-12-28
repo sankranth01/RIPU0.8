@@ -2,7 +2,6 @@ export type SprintMode = 'auto' | 'toggle' | 'hold';
 export type CrouchMode = 'toggle' | 'hold';
 export type CameraPerspective = 'third' | 'first';
 export type CrosshairStyle = 'cross' | 'dot' | 'circle' | 'tshape';
-export type TuningPresetId = 'classic' | 'snappy' | 'combo';
 
 export interface ControlSettings {
   touchSensitivity: number;
@@ -26,7 +25,6 @@ export interface CameraDisplaySettings {
   fov: number;
   sprintFovKick: boolean;
   viewBobbing: boolean;
-  hitShake: boolean;
   pixelRatioCap: number;
   fogEnabled: boolean;
 }
@@ -51,30 +49,14 @@ export interface AudioHapticsSettings {
   haptics: boolean;
 }
 
-export interface PhysicsPvpSettings {
-  walkSpeed: number;
-  sprintMultiplier: number;
-  crouchMultiplier: number;
-  jumpVel: number;
-  gravity: number;
-  airControl: number;
-  meleeReach: number;
-  meleeDamage: number;
-  attackCooldown: number;
-  knockbackHorizontal: number;
-  knockbackVertical: number;
-  botRespawnDelay: number;
-}
-
 export interface SandboxSettings {
   controls: ControlSettings;
   camera: CameraDisplaySettings;
   hud: CrosshairHudSettings;
   audio: AudioHapticsSettings;
-  physics: PhysicsPvpSettings;
 }
 
-export const SETTINGS_STORAGE_KEY = 'skybed_sandbox_settings_v2';
+export const SETTINGS_STORAGE_KEY = 'skybed_sandbox_settings_v3';
 
 export const CROSSHAIR_COLORS: ReadonlyArray<{ label: string; value: string }> = [
   { label: 'White', value: '#f8fafc' },
@@ -106,7 +88,6 @@ export const DEFAULT_CAMERA: CameraDisplaySettings = {
   fov: 70,
   sprintFovKick: true,
   viewBobbing: true,
-  hitShake: true,
   pixelRatioCap: 0.85,
   fogEnabled: true,
 };
@@ -131,65 +112,14 @@ export const DEFAULT_AUDIO: AudioHapticsSettings = {
   haptics: true,
 };
 
-export const DEFAULT_PHYSICS: PhysicsPvpSettings = {
-  walkSpeed: 7.2,
-  sprintMultiplier: 1.3,
-  crouchMultiplier: 0.48,
-  jumpVel: 9.4,
-  gravity: 28,
-  airControl: 0.85,
-  meleeReach: 4.5,
-  meleeDamage: 5,
-  attackCooldown: 0.22,
-  knockbackHorizontal: 7.5,
-  knockbackVertical: 3.8,
-  botRespawnDelay: 2.0,
-};
-
 export function createDefaultSettings(): SandboxSettings {
   return {
     controls: { ...DEFAULT_CONTROLS },
     camera: { ...DEFAULT_CAMERA },
     hud: { ...DEFAULT_HUD },
     audio: { ...DEFAULT_AUDIO },
-    physics: { ...DEFAULT_PHYSICS },
   };
 }
-
-export const PHYSICS_PRESETS: Record<TuningPresetId, { label: string; physics: Partial<PhysicsPvpSettings> }> = {
-  classic: {
-    label: 'Classic Bedwars',
-    physics: { ...DEFAULT_PHYSICS },
-  },
-  snappy: {
-    label: 'Snappy Arcade',
-    physics: {
-      walkSpeed: 8.2,
-      sprintMultiplier: 1.35,
-      jumpVel: 10.2,
-      gravity: 31,
-      airControl: 0.95,
-      attackCooldown: 0.18,
-      knockbackHorizontal: 8.5,
-      knockbackVertical: 4.2,
-    },
-  },
-  combo: {
-    label: 'Combo Juggle',
-    physics: {
-      walkSpeed: 7.5,
-      sprintMultiplier: 1.32,
-      jumpVel: 9.6,
-      gravity: 25,
-      airControl: 0.92,
-      meleeReach: 4.8,
-      meleeDamage: 4,
-      attackCooldown: 0.16,
-      knockbackHorizontal: 9.5,
-      knockbackVertical: 6.2,
-    },
-  },
-};
 
 function clampNum(v: unknown, min: number, max: number, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
@@ -234,7 +164,6 @@ export function sanitizeSettings(raw: unknown): SandboxSettings {
       fov: clampNum(cam.fov, 60, 105, DEFAULT_CAMERA.fov),
       sprintFovKick: pickBool(cam.sprintFovKick, DEFAULT_CAMERA.sprintFovKick),
       viewBobbing: pickBool(cam.viewBobbing, DEFAULT_CAMERA.viewBobbing),
-      hitShake: pickBool(cam.hitShake, DEFAULT_CAMERA.hitShake),
       pixelRatioCap: clampNum(cam.pixelRatioCap, 0.55, 1.25, DEFAULT_CAMERA.pixelRatioCap),
       fogEnabled: pickBool(cam.fogEnabled, DEFAULT_CAMERA.fogEnabled),
     };
@@ -273,24 +202,6 @@ export function sanitizeSettings(raw: unknown): SandboxSettings {
       combatSfx: pickBool(a.combatSfx, DEFAULT_AUDIO.combatSfx),
       movementSfx: pickBool(a.movementSfx, DEFAULT_AUDIO.movementSfx),
       haptics: pickBool(a.haptics, DEFAULT_AUDIO.haptics),
-    };
-  }
-
-  if (src.physics && typeof src.physics === 'object') {
-    const p = src.physics;
-    base.physics = {
-      walkSpeed: clampNum(p.walkSpeed, 4.5, 11.0, DEFAULT_PHYSICS.walkSpeed),
-      sprintMultiplier: clampNum(p.sprintMultiplier, 1.1, 1.6, DEFAULT_PHYSICS.sprintMultiplier),
-      crouchMultiplier: clampNum(p.crouchMultiplier, 0.35, 0.75, DEFAULT_PHYSICS.crouchMultiplier),
-      jumpVel: clampNum(p.jumpVel, 6.5, 13.5, DEFAULT_PHYSICS.jumpVel),
-      gravity: clampNum(p.gravity, 16, 40, DEFAULT_PHYSICS.gravity),
-      airControl: clampNum(p.airControl, 0.25, 1.0, DEFAULT_PHYSICS.airControl),
-      meleeReach: clampNum(p.meleeReach, 2.5, 6.5, DEFAULT_PHYSICS.meleeReach),
-      meleeDamage: clampNum(p.meleeDamage, 1, 10, DEFAULT_PHYSICS.meleeDamage),
-      attackCooldown: clampNum(p.attackCooldown, 0.12, 0.5, DEFAULT_PHYSICS.attackCooldown),
-      knockbackHorizontal: clampNum(p.knockbackHorizontal, 2.0, 14.0, DEFAULT_PHYSICS.knockbackHorizontal),
-      knockbackVertical: clampNum(p.knockbackVertical, 0.0, 8.0, DEFAULT_PHYSICS.knockbackVertical),
-      botRespawnDelay: clampNum(p.botRespawnDelay, 0.5, 5.0, DEFAULT_PHYSICS.botRespawnDelay),
     };
   }
 

@@ -1,28 +1,301 @@
-import { DEFAULT_PHYSICS, PhysicsPvpSettings } from './sandboxSettings';
+export const PHYSICS = {
+  walkSpeed: 6.4,
+  sprintSpeed: 8.4,
+  crouchSpeed: 3.0,
+  jumpVel: 9.2,
+  gravity: 28,
+  airControl: 0.72,
+  meleeReach: 4.0,
+  meleeDamage: 5,
+  meleeCooldown: 0.36,
+  meleeMinDot: 0.25,
+  kbHorizontal: 7.4,
+  kbVertical: 4.1,
+  sprintKbMult: 1.3,
+  kbControlLock: 0.22,
+  maxHp: 20,
+  spawnBlocks: 64,
+  placeReach: 4.5,
+  bridgeCooldown: 0.16,
+  hitFlashDuration: 0.14,
+  hitmarkerDuration: 0.16,
+  voidY: -12,
+  respawnDelay: 2.0,
+  fighterHalfW: 0.35,
+  fighterHeight: 1.8,
+  crouchHeight: 1.35,
+  stepHeight: 1.01,
+} as const;
 
-export const ARENA_HALF_SIZE = 32; // 64x64 blocks
-export const PLAYER_HALF_W = 0.35;
-export const BOT_HALF_W = 0.4;
-export const PLAYER_SPAWN = { x: 0, y: 0, z: 4, yaw: 0 } as const;
-export const BOT_SPAWN = { x: 0, y: 0, z: -4 } as const;
+export const BOT = {
+  decisionInterval: 0.1,
+  reactionDelay: 0.18,
+  aimErrorFarRad: (4 * Math.PI) / 180,
+  aimErrorCloseRad: (1 * Math.PI) / 180,
+  closeAimDist: 2.0,
+  strafeMinDist: 1.5,
+  strafeMaxDist: 2.5,
+  strafeFlipMin: 0.6,
+  strafeFlipMax: 1.2,
+  comboMinHits: 2,
+  comboMaxHits: 3,
+  comboStrafeDuration: 0.55,
+  jumpHitChance: 0.22,
+  edgeProbeDist: 0.85,
+  disengageHp: 6,
+  disengageDuration: 2.0,
+  disengageDist: 4.5,
+  disengageCooldown: 6.0,
+  clutchTriggerFallVy: 1.5,
+} as const;
 
-export const MOVE_SPEED = DEFAULT_PHYSICS.walkSpeed;
-export const GRAVITY = DEFAULT_PHYSICS.gravity;
-export const JUMP_VEL = DEFAULT_PHYSICS.jumpVel;
+export const PLAYER_SPAWN = { x: 0, y: 0, z: 7, yaw: 0 } as const;
+export const BOT_SPAWN = { x: 0, y: 0, z: -7, yaw: Math.PI } as const;
 
-export const BOT_MAX_HP = 20;
-export const BOT_RESPAWN_DELAY = DEFAULT_PHYSICS.botRespawnDelay;
-export const BOT_HIT_FLASH_DURATION = 0.14;
-export const BOT_KNOCKBACK_SPEED = DEFAULT_PHYSICS.knockbackHorizontal;
-export const BOT_FRICTION = 26;
+export type BotAIState = 'ENGAGE' | 'STRAFE' | 'CLUTCH' | 'BRIDGE' | 'DISENGAGE' | 'RESPAWN';
 
-export const MELEE_RANGE = DEFAULT_PHYSICS.meleeReach;
-export const MELEE_DAMAGE = DEFAULT_PHYSICS.meleeDamage;
-export const MELEE_COOLDOWN = DEFAULT_PHYSICS.attackCooldown;
-export const MELEE_MIN_DOT = 0.25;
-export const HITMARKER_DURATION = 0.16;
+export interface VoxelCoord {
+  x: number;
+  y: number;
+  z: number;
+}
 
-export interface PlayerKinematics {
+export interface VoxelRayHit {
+  hit: boolean;
+  bx: number;
+  by: number;
+  bz: number;
+  nx: number;
+  ny: number;
+  nz: number;
+  dist: number;
+}
+
+export function createRayHit(): VoxelRayHit {
+  return { hit: false, bx: 0, by: 0, bz: 0, nx: 0, ny: 0, nz: 0, dist: 0 };
+}
+
+export class ArenaWorld {
+  private staticBlocks = new Set<string>();
+  private placedBlocks = new Map<string, VoxelCoord>();
+  public version = 0;
+
+  constructor() {
+    this.buildDefaultArena();
+  }
+
+  private key(x: number, y: number, z: number): string {
+    return `${x},${y},${z}`;
+  }
+
+  buildDefaultArena(): void {
+    this.staticBlocks.clear();
+    this.placedBlocks.clear();
+
+    // Player island: x in [-7, 6], z in [2, 13], y = -1 (top at y = 0)
+    for (let x = -7; x <= 6; x++) {
+      for (let z = 2; z <= 13; z++) {
+        this.staticBlocks.add(this.key(x, -1, z));
+      }
+    }
+
+    // Bot island: x in [-7, 6], z in [-13, -3], y = -1 (4-block void gap z = -2..1)
+    for (let x = -7; x <= 6; x++) {
+      for (let z = -13; z <= -3; z++) {
+        this.staticBlocks.add(this.key(x, -1, z));
+      }
+    }
+
+    // Side 3-block jumpable lane on right flank (x in [3, 5], z = -2 -> gap z = -1,0,1 = 3 blocks)
+    for (let x = 3; x <= 5; x++) {
+      this.staticBlocks.add(this.key(x, -1, -2));
+    }
+
+    this.version += 1;
+  }
+
+  isStatic(x: number, y: number, z: number): boolean {
+    return this.staticBlocks.has(this.key(x, y, z));
+  }
+
+  isPlaced(x: number, y: number, z: number): boolean {
+    return this.placedBlocks.has(this.key(x, y, z));
+  }
+
+  isSolid(x: number, y: number, z: number): boolean {
+    const k = this.key(x, y, z);
+    return this.staticBlocks.has(k) || this.placedBlocks.has(k);
+  }
+
+  placeBlock(x: number, y: number, z: number): boolean {
+    const bx = Math.floor(x);
+    const by = Math.floor(y);
+    const bz = Math.floor(z);
+    if (by < -6 || by > 20 || Math.abs(bx) > 32 || Math.abs(bz) > 32) return false;
+    const k = this.key(bx, by, bz);
+    if (this.staticBlocks.has(k) || this.placedBlocks.has(k)) return false;
+    this.placedBlocks.set(k, { x: bx, y: by, z: bz });
+    this.version += 1;
+    return true;
+  }
+
+  removeBlock(x: number, y: number, z: number): boolean {
+    const k = this.key(Math.floor(x), Math.floor(y), Math.floor(z));
+    if (!this.placedBlocks.delete(k)) return false;
+    this.version += 1;
+    return true;
+  }
+
+  clearPlaced(): void {
+    if (this.placedBlocks.size === 0) return;
+    this.placedBlocks.clear();
+    this.version += 1;
+  }
+
+  getStaticList(): VoxelCoord[] {
+    const out: VoxelCoord[] = [];
+    for (const k of this.staticBlocks) {
+      const [x, y, z] = k.split(',').map(Number);
+      out.push({ x, y, z });
+    }
+    return out;
+  }
+
+  getPlacedList(): IterableIterator<VoxelCoord> {
+    return this.placedBlocks.values();
+  }
+
+  getPlacedCount(): number {
+    return this.placedBlocks.size;
+  }
+
+  hasSupportAt(x: number, y: number, z: number, halfW: number = PHYSICS.fighterHalfW): boolean {
+    const by = Math.floor(y - 0.06);
+    const minX = Math.floor(x - halfW + 0.02);
+    const maxX = Math.floor(x + halfW - 0.02);
+    const minZ = Math.floor(z - halfW + 0.02);
+    const maxZ = Math.floor(z + halfW - 0.02);
+    for (let bx = minX; bx <= maxX; bx++) {
+      for (let bz = minZ; bz <= maxZ; bz++) {
+        if (this.isSolid(bx, by, bz)) return true;
+      }
+    }
+    return false;
+  }
+
+  hasAdjacentSolid(bx: number, by: number, bz: number): boolean {
+    return (
+      this.isSolid(bx + 1, by, bz) ||
+      this.isSolid(bx - 1, by, bz) ||
+      this.isSolid(bx, by + 1, bz) ||
+      this.isSolid(bx, by - 1, bz) ||
+      this.isSolid(bx, by, bz + 1) ||
+      this.isSolid(bx, by, bz - 1)
+    );
+  }
+
+  /**
+   * Allocation-free 3D voxel DDA raycast.
+   */
+  raycastVoxel(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number,
+    out: VoxelRayHit,
+  ): boolean {
+    out.hit = false;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) return false;
+    const rdx = dx / len;
+    const rdy = dy / len;
+    const rdz = dz / len;
+
+    let bx = Math.floor(ox);
+    let by = Math.floor(oy);
+    let bz = Math.floor(oz);
+
+    const stepX = rdx >= 0 ? 1 : -1;
+    const stepY = rdy >= 0 ? 1 : -1;
+    const stepZ = rdz >= 0 ? 1 : -1;
+
+    const tDeltaX = Math.abs(rdx) > 1e-6 ? Math.abs(1 / rdx) : 1e6;
+    const tDeltaY = Math.abs(rdy) > 1e-6 ? Math.abs(1 / rdy) : 1e6;
+    const tDeltaZ = Math.abs(rdz) > 1e-6 ? Math.abs(1 / rdz) : 1e6;
+
+    let tMaxX = Math.abs(rdx) > 1e-6 ? ((stepX > 0 ? bx + 1 - ox : ox - bx) * tDeltaX) : 1e6;
+    let tMaxY = Math.abs(rdy) > 1e-6 ? ((stepY > 0 ? by + 1 - oy : oy - by) * tDeltaY) : 1e6;
+    let tMaxZ = Math.abs(rdz) > 1e-6 ? ((stepZ > 0 ? bz + 1 - oz : oz - bz) * tDeltaZ) : 1e6;
+
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    let dist = 0;
+
+    for (let i = 0; i < 48 && dist <= maxDist; i++) {
+      if (i > 0 && this.isSolid(bx, by, bz)) {
+        out.hit = true;
+        out.bx = bx;
+        out.by = by;
+        out.bz = bz;
+        out.nx = nx;
+        out.ny = ny;
+        out.nz = nz;
+        out.dist = dist;
+        return true;
+      }
+
+      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+        dist = tMaxX;
+        tMaxX += tDeltaX;
+        bx += stepX;
+        nx = -stepX;
+        ny = 0;
+        nz = 0;
+      } else if (tMaxY < tMaxZ) {
+        dist = tMaxY;
+        tMaxY += tDeltaY;
+        by += stepY;
+        nx = 0;
+        ny = -stepY;
+        nz = 0;
+      } else {
+        dist = tMaxZ;
+        tMaxZ += tDeltaZ;
+        bz += stepZ;
+        nx = 0;
+        ny = 0;
+        nz = -stepZ;
+      }
+    }
+
+    return false;
+  }
+
+  hasLineOfSight(
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+    scratch: VoxelRayHit,
+  ): boolean {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dz = z2 - z1;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.2) return true;
+    const blocked = this.raycastVoxel(x1, y1, z1, dx, dy, dz, Math.max(0.1, dist - 0.2), scratch);
+    return !blocked;
+  }
+}
+
+export interface FighterState {
+  id: 'player' | 'bot';
   x: number;
   y: number;
   z: number;
@@ -30,33 +303,32 @@ export interface PlayerKinematics {
   vy: number;
   vz: number;
   yaw: number;
+  hp: number;
+  maxHp: number;
+  blocks: number;
+  alive: boolean;
   onGround: boolean;
   crouching: boolean;
   sprinting: boolean;
+  sprintHitReady: boolean;
   justLanded: boolean;
   justJumped: boolean;
-}
-
-export interface BotState {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  onGround: boolean;
-  hp: number;
-  maxHp: number;
-  alive: boolean;
-  respawnTimer: number;
+  kbTimer: number;
+  attackCooldown: number;
+  bridgeCooldown: number;
   hitFlashTimer: number;
   hitDirX: number;
   hitDirZ: number;
+  respawnTimer: number;
   deaths: number;
   respawns: number;
+  spawnX: number;
+  spawnY: number;
+  spawnZ: number;
+  spawnYaw: number;
 }
 
-export interface PlayerStepInput {
+export interface FighterInput {
   right: number;
   forward: number;
   jump: boolean;
@@ -64,138 +336,164 @@ export interface PlayerStepInput {
   crouch: boolean;
 }
 
-export function createInitialPlayer(): PlayerKinematics {
+export function createFighter(
+  id: 'player' | 'bot',
+  spawn: { x: number; y: number; z: number; yaw: number },
+): FighterState {
   return {
-    x: PLAYER_SPAWN.x,
-    y: PLAYER_SPAWN.y,
-    z: PLAYER_SPAWN.z,
+    id,
+    x: spawn.x,
+    y: spawn.y,
+    z: spawn.z,
     vx: 0,
     vy: 0,
     vz: 0,
-    yaw: PLAYER_SPAWN.yaw,
+    yaw: spawn.yaw,
+    hp: PHYSICS.maxHp,
+    maxHp: PHYSICS.maxHp,
+    blocks: PHYSICS.spawnBlocks,
+    alive: true,
     onGround: true,
     crouching: false,
     sprinting: false,
+    sprintHitReady: false,
     justLanded: false,
     justJumped: false,
-  };
-}
-
-export function createInitialBot(): BotState {
-  return {
-    x: BOT_SPAWN.x,
-    y: BOT_SPAWN.y,
-    z: BOT_SPAWN.z,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    onGround: true,
-    hp: BOT_MAX_HP,
-    maxHp: BOT_MAX_HP,
-    alive: true,
-    respawnTimer: 0,
+    kbTimer: 0,
+    attackCooldown: 0,
+    bridgeCooldown: 0,
     hitFlashTimer: 0,
     hitDirX: 0,
-    hitDirZ: -1,
+    hitDirZ: id === 'bot' ? -1 : 1,
+    respawnTimer: 0,
     deaths: 0,
     respawns: 0,
+    spawnX: spawn.x,
+    spawnY: spawn.y,
+    spawnZ: spawn.z,
+    spawnYaw: spawn.yaw,
   };
 }
 
-export function resetPlayer(p: PlayerKinematics): void {
-  p.x = PLAYER_SPAWN.x;
-  p.y = PLAYER_SPAWN.y;
-  p.z = PLAYER_SPAWN.z;
-  p.vx = 0;
-  p.vy = 0;
-  p.vz = 0;
-  p.yaw = PLAYER_SPAWN.yaw;
-  p.onGround = true;
-  p.crouching = false;
-  p.sprinting = false;
-  p.justLanded = false;
-  p.justJumped = false;
+export function resetFighter(f: FighterState, countAsRespawn = false): void {
+  f.x = f.spawnX;
+  f.y = f.spawnY;
+  f.z = f.spawnZ;
+  f.vx = 0;
+  f.vy = 0;
+  f.vz = 0;
+  f.yaw = f.spawnYaw;
+  f.hp = f.maxHp;
+  f.blocks = PHYSICS.spawnBlocks;
+  f.alive = true;
+  f.onGround = true;
+  f.crouching = false;
+  f.sprinting = false;
+  f.sprintHitReady = false;
+  f.justLanded = false;
+  f.justJumped = false;
+  f.kbTimer = 0;
+  f.attackCooldown = 0;
+  f.bridgeCooldown = 0;
+  f.hitFlashTimer = 0;
+  f.hitDirX = 0;
+  f.hitDirZ = f.id === 'bot' ? -1 : 1;
+  f.respawnTimer = 0;
+  if (countAsRespawn) f.respawns += 1;
 }
 
-export function resetBot(b: BotState, countAsRespawn = false): void {
-  b.x = BOT_SPAWN.x;
-  b.y = BOT_SPAWN.y;
-  b.z = BOT_SPAWN.z;
-  b.vx = 0;
-  b.vy = 0;
-  b.vz = 0;
-  b.onGround = true;
-  b.hp = b.maxHp;
-  b.alive = true;
-  b.respawnTimer = 0;
-  b.hitFlashTimer = 0;
-  b.hitDirX = 0;
-  b.hitDirZ = -1;
-  if (countAsRespawn) b.respawns += 1;
+export function getFighterHeight(f: FighterState): number {
+  return f.crouching ? PHYSICS.crouchHeight : PHYSICS.fighterHeight;
+}
+
+function collidesAny(world: ArenaWorld, x: number, y: number, z: number, height: number): boolean {
+  const half = PHYSICS.fighterHalfW;
+  const eps = 0.002;
+  const minX = Math.floor(x - half + eps);
+  const maxX = Math.floor(x + half - eps);
+  const minY = Math.floor(y + eps);
+  const maxY = Math.floor(y + height - eps);
+  const minZ = Math.floor(z - half + eps);
+  const maxZ = Math.floor(z + half - eps);
+  for (let bx = minX; bx <= maxX; bx++) {
+    for (let by = minY; by <= maxY; by++) {
+      for (let bz = minZ; bz <= maxZ; bz++) {
+        if (world.isSolid(bx, by, bz)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function fighterIntersectsVoxel(f: FighterState, bx: number, by: number, bz: number): boolean {
+  const half = PHYSICS.fighterHalfW;
+  const h = getFighterHeight(f);
+  return (
+    f.x + half > bx &&
+    f.x - half < bx + 1 &&
+    f.y + h > by &&
+    f.y < by + 1 &&
+    f.z + half > bz &&
+    f.z - half < bz + 1
+  );
+}
+
+export function killFighter(f: FighterState): void {
+  if (!f.alive) return;
+  f.alive = false;
+  f.hp = 0;
+  f.vx = 0;
+  f.vy = 0;
+  f.vz = 0;
+  f.hitFlashTimer = 0;
+  f.respawnTimer = PHYSICS.respawnDelay;
+  f.deaths += 1;
 }
 
 /**
- * Crisp horizontal movement: instant acceleration & stop on ground, tunable air control,
- * sprint/crouch speed scaling, and zero jitter at rest.
+ * Shared physics step for BOTH player and bot using identical locked PHYSICS.
  */
-export function stepPlayer(
-  p: PlayerKinematics,
-  input: PlayerStepInput,
+export function stepFighter(
+  world: ArenaWorld,
+  f: FighterState,
+  input: FighterInput,
   dt: number,
-  physics?: PhysicsPvpSettings,
-): void;
-export function stepPlayer(
-  p: PlayerKinematics,
-  right: number,
-  forward: number,
-  jumpPressed: boolean,
-  dt: number,
-  physics?: PhysicsPvpSettings,
-): void;
-export function stepPlayer(
-  p: PlayerKinematics,
-  inputOrRight: PlayerStepInput | number,
-  forwardOrDt?: number | PhysicsPvpSettings,
-  jumpPressed?: boolean | PhysicsPvpSettings,
-  dtArg?: number,
-  physicsArg?: PhysicsPvpSettings,
-): void {
-  let input: PlayerStepInput;
-  let dt: number;
-  let physics: PhysicsPvpSettings;
+): { died: boolean; respawned: boolean } {
+  f.justLanded = false;
+  f.justJumped = false;
 
-  if (typeof inputOrRight === 'number') {
-    input = {
-      right: inputOrRight,
-      forward: typeof forwardOrDt === 'number' ? forwardOrDt : 0,
-      jump: Boolean(jumpPressed),
-      sprint: false,
-      crouch: false,
-    };
-    dt = dtArg ?? 0.016;
-    physics = physicsArg ?? DEFAULT_PHYSICS;
-  } else {
-    input = inputOrRight;
-    dt = typeof forwardOrDt === 'number' ? forwardOrDt : 0.016;
-    physics =
-      typeof jumpPressed === 'object' && jumpPressed !== null
-        ? (jumpPressed as unknown as PhysicsPvpSettings)
-        : (physicsArg ?? DEFAULT_PHYSICS);
+  if (!f.alive) {
+    f.hitFlashTimer = 0;
+    f.respawnTimer -= dt;
+    if (f.respawnTimer <= 0) {
+      resetFighter(f, true);
+      return { died: false, respawned: true };
+    }
+    return { died: false, respawned: false };
   }
 
-  p.justLanded = false;
-  p.justJumped = false;
-  p.crouching = input.crouch;
+  if (f.attackCooldown > 0) f.attackCooldown = Math.max(0, f.attackCooldown - dt);
+  if (f.bridgeCooldown > 0) f.bridgeCooldown = Math.max(0, f.bridgeCooldown - dt);
+  if (f.hitFlashTimer > 0) f.hitFlashTimer = Math.max(0, f.hitFlashTimer - dt);
+  if (f.kbTimer > 0) f.kbTimer = Math.max(0, f.kbTimer - dt);
 
+  f.crouching = input.crouch;
   const len = Math.hypot(input.right, input.forward);
   const moving = len > 0.0001;
-  p.sprinting = Boolean(moving && !p.crouching && input.sprint && input.forward > 0.15);
+  const wantsSprint = Boolean(moving && !f.crouching && input.sprint && input.forward > 0.15);
+  if (wantsSprint && !f.sprinting) {
+    f.sprintHitReady = true;
+  }
+  f.sprinting = wantsSprint;
+  if (!wantsSprint && f.kbTimer <= 0) {
+    f.sprintHitReady = false;
+  }
 
-  const speed = p.crouching
-    ? physics.walkSpeed * physics.crouchMultiplier
-    : p.sprinting
-      ? physics.walkSpeed * physics.sprintMultiplier
-      : physics.walkSpeed;
+  const speed = f.crouching
+    ? PHYSICS.crouchSpeed
+    : f.sprinting
+      ? PHYSICS.sprintSpeed
+      : PHYSICS.walkSpeed;
 
   let targetVx = 0;
   let targetVz = 0;
@@ -203,82 +501,150 @@ export function stepPlayer(
     const scale = len > 1 ? 1 / len : 1;
     const nr = input.right * scale;
     const nf = input.forward * scale;
-    const sinY = Math.sin(p.yaw);
-    const cosY = Math.cos(p.yaw);
+    const sinY = Math.sin(f.yaw);
+    const cosY = Math.cos(f.yaw);
     targetVx = (-sinY * nf + cosY * nr) * speed;
     targetVz = (-cosY * nf - sinY * nr) * speed;
   }
 
-  if (p.onGround) {
-    p.vx = targetVx;
-    p.vz = targetVz;
+  if (f.kbTimer > 0) {
+    const blend = Math.min(1, dt * 4.5);
+    f.vx += (targetVx * 0.4 - f.vx) * blend;
+    f.vz += (targetVz * 0.4 - f.vz) * blend;
+  } else if (f.onGround) {
+    f.vx = targetVx;
+    f.vz = targetVz;
+  } else if (moving) {
+    const blend = Math.min(1, PHYSICS.airControl * Math.max(0.25, dt * 16));
+    f.vx += (targetVx - f.vx) * blend;
+    f.vz += (targetVz - f.vz) * blend;
   } else {
-    const blend = Math.min(1, physics.airControl * Math.max(0.25, dt * 16));
-    p.vx += (targetVx - p.vx) * blend;
-    p.vz += (targetVz - p.vz) * blend;
-    if (!moving && Math.hypot(p.vx, p.vz) < 0.05) {
-      p.vx = 0;
-      p.vz = 0;
+    const drag = Math.min(1, dt * 1.8);
+    f.vx *= 1 - drag;
+    f.vz *= 1 - drag;
+    if (Math.hypot(f.vx, f.vz) < 0.05) {
+      f.vx = 0;
+      f.vz = 0;
     }
   }
 
-  if (input.jump && p.onGround) {
-    p.vy = physics.jumpVel;
-    p.onGround = false;
-    p.justJumped = true;
+  if (input.jump && f.onGround) {
+    f.vy = PHYSICS.jumpVel;
+    f.onGround = false;
+    f.justJumped = true;
   }
 
-  p.x += p.vx * dt;
-  p.z += p.vz * dt;
+  const height = getFighterHeight(f);
 
-  const maxPos = ARENA_HALF_SIZE - PLAYER_HALF_W;
-  if (p.x > maxPos) {
-    p.x = maxPos;
-    p.vx = 0;
-  } else if (p.x < -maxPos) {
-    p.x = -maxPos;
-    p.vx = 0;
-  }
-  if (p.z > maxPos) {
-    p.z = maxPos;
-    p.vz = 0;
-  } else if (p.z < -maxPos) {
-    p.z = -maxPos;
-    p.vz = 0;
+  // Move X with crouch edge-lock + 1-block auto step-up
+  const dx = f.vx * dt;
+  if (dx !== 0) {
+    const nextX = f.x + dx;
+    if (f.crouching && f.onGround && f.kbTimer <= 0 && !world.hasSupportAt(nextX, f.y, f.z)) {
+      f.vx = 0;
+    } else if (collidesAny(world, nextX, f.y, f.z, height)) {
+      const stepY = Math.floor(f.y + 0.01) + 1;
+      if (
+        f.onGround &&
+        stepY - f.y <= PHYSICS.stepHeight &&
+        !collidesAny(world, nextX, stepY, f.z, height) &&
+        !collidesAny(world, f.x, stepY, f.z, height)
+      ) {
+        f.x = nextX;
+        f.y = stepY;
+      } else {
+        f.vx = 0;
+      }
+    } else {
+      f.x = nextX;
+    }
   }
 
-  if (!p.onGround || p.vy > 0) {
-    p.vy -= physics.gravity * dt;
-    p.y += p.vy * dt;
-    if (p.y <= 0) {
-      p.y = 0;
-      p.vy = 0;
-      p.onGround = true;
-      p.justLanded = true;
+  // Move Z with crouch edge-lock + 1-block auto step-up
+  const dz = f.vz * dt;
+  if (dz !== 0) {
+    const nextZ = f.z + dz;
+    if (f.crouching && f.onGround && f.kbTimer <= 0 && !world.hasSupportAt(f.x, f.y, nextZ)) {
+      f.vz = 0;
+    } else if (collidesAny(world, f.x, f.y, nextZ, height)) {
+      const stepY = Math.floor(f.y + 0.01) + 1;
+      if (
+        f.onGround &&
+        stepY - f.y <= PHYSICS.stepHeight &&
+        !collidesAny(world, f.x, stepY, nextZ, height) &&
+        !collidesAny(world, f.x, stepY, f.z, height)
+      ) {
+        f.z = nextZ;
+        f.y = stepY;
+      } else {
+        f.vz = 0;
+      }
+    } else {
+      f.z = nextZ;
+    }
+  }
+
+  // Move Y under gravity
+  f.vy -= PHYSICS.gravity * dt;
+  const dy = f.vy * dt;
+  const nextY = f.y + dy;
+  if (dy <= 0) {
+    if (collidesAny(world, f.x, nextY, f.z, height)) {
+      f.y = Math.floor(nextY) + 1;
+      if (collidesAny(world, f.x, f.y, f.z, height)) {
+        f.y = Math.floor(f.y) + 1;
+      }
+      if (!f.onGround) f.justLanded = true;
+      f.vy = 0;
+      f.onGround = true;
+    } else {
+      f.y = nextY;
+      const supported = world.hasSupportAt(f.x, f.y, f.z);
+      if (supported && Math.abs(f.y - Math.round(f.y)) < 0.04 && f.y >= -0.05) {
+        if (!f.onGround) f.justLanded = true;
+        f.y = Math.round(f.y);
+        f.vy = 0;
+        f.onGround = true;
+      } else {
+        f.onGround = false;
+      }
     }
   } else {
-    p.y = 0;
-    p.vy = 0;
+    if (collidesAny(world, f.x, nextY, f.z, height)) {
+      f.vy = 0;
+    } else {
+      f.y = nextY;
+      f.onGround = false;
+    }
   }
+
+  if (f.y < PHYSICS.voidY) {
+    killFighter(f);
+    return { died: true, respawned: false };
+  }
+
+  return { died: false, respawned: false };
 }
 
-export function resolvePlayerBotCollision(p: PlayerKinematics, b: BotState): void {
-  if (!b.alive) return;
-  if (Math.abs(p.y - b.y) > 1.75) return;
-  const minDist = PLAYER_HALF_W + BOT_HALF_W;
-  const dx = p.x - b.x;
-  const dz = p.z - b.z;
+export function resolveFighterCollision(a: FighterState, b: FighterState): void {
+  if (!a.alive || !b.alive) return;
+  if (Math.abs(a.y - b.y) > 1.75) return;
+  const minDist = PHYSICS.fighterHalfW * 2;
+  const dx = a.x - b.x;
+  const dz = a.z - b.z;
   const absX = Math.abs(dx);
   const absZ = Math.abs(dz);
   if (absX < minDist && absZ < minDist) {
     const ox = minDist - absX;
     const oz = minDist - absZ;
     if (ox < oz) {
-      p.x += dx >= 0 ? ox : -ox;
-      p.vx = 0;
+      const push = ox * 0.5;
+      a.x += dx >= 0 ? push : -push;
+      b.x -= dx >= 0 ? push : -push;
     } else {
-      p.z += dz >= 0 ? oz : -oz;
-      p.vz = 0;
+      const push = oz * 0.5;
+      a.z += dz >= 0 ? push : -push;
+      b.z -= dz >= 0 ? push : -push;
     }
   }
 }
@@ -286,125 +652,591 @@ export function resolvePlayerBotCollision(p: PlayerKinematics, b: BotState): voi
 export interface MeleeResult {
   hit: boolean;
   killed: boolean;
+  sprintCrit: boolean;
 }
 
-export function attemptMeleeHit(
-  p: PlayerKinematics,
-  b: BotState,
-  physics: PhysicsPvpSettings = DEFAULT_PHYSICS,
-): MeleeResult {
-  if (!b.alive) return { hit: false, killed: false };
-
-  const dx = b.x - p.x;
-  const dz = b.z - p.z;
-  const dy = Math.abs(b.y - p.y);
-  const dist = Math.hypot(dx, dz);
-
-  if (dist > physics.meleeReach || dy > 2.4) {
-    return { hit: false, killed: false };
+export function tryMeleeAttack(attacker: FighterState, victim: FighterState): MeleeResult {
+  if (!attacker.alive || !victim.alive || attacker.attackCooldown > 0) {
+    return { hit: false, killed: false, sprintCrit: false };
   }
 
-  let dirX = -Math.sin(p.yaw);
-  let dirZ = -Math.cos(p.yaw);
+  attacker.attackCooldown = PHYSICS.meleeCooldown;
+
+  const dx = victim.x - attacker.x;
+  const dz = victim.z - attacker.z;
+  const dy = Math.abs(victim.y - attacker.y);
+  const dist = Math.hypot(dx, dz);
+
+  if (dist > PHYSICS.meleeReach || dy > 2.4) {
+    return { hit: false, killed: false, sprintCrit: false };
+  }
+
+  let dirX = -Math.sin(attacker.yaw);
+  let dirZ = -Math.cos(attacker.yaw);
   if (dist > 0.001) {
     const nx = dx / dist;
     const nz = dz / dist;
     const dot = nx * dirX + nz * dirZ;
-    if (dot < MELEE_MIN_DOT) {
-      return { hit: false, killed: false };
+    if (dot < PHYSICS.meleeMinDot) {
+      return { hit: false, killed: false, sprintCrit: false };
     }
     dirX = nx;
     dirZ = nz;
   }
 
-  const sprintKbBonus = p.sprinting ? 1.25 : 1.0;
-  b.vx = dirX * physics.knockbackHorizontal * sprintKbBonus;
-  b.vz = dirZ * physics.knockbackHorizontal * sprintKbBonus;
-  if (physics.knockbackVertical > 0.01) {
-    b.vy = Math.max(b.vy, physics.knockbackVertical);
-    b.onGround = false;
-  }
-  b.hitDirX = dirX;
-  b.hitDirZ = dirZ;
+  const sprintCrit = attacker.sprinting && attacker.sprintHitReady;
+  if (sprintCrit) attacker.sprintHitReady = false;
+  const kbMult = sprintCrit ? PHYSICS.sprintKbMult : 1.0;
 
-  b.hp = Math.max(0, b.hp - physics.meleeDamage);
-  b.hitFlashTimer = BOT_HIT_FLASH_DURATION;
+  victim.vx = dirX * PHYSICS.kbHorizontal * kbMult;
+  victim.vz = dirZ * PHYSICS.kbHorizontal * kbMult;
+  victim.vy = Math.max(victim.vy, PHYSICS.kbVertical);
+  victim.onGround = false;
+  victim.kbTimer = PHYSICS.kbControlLock;
+  victim.hitDirX = dirX;
+  victim.hitDirZ = dirZ;
+  victim.hitFlashTimer = PHYSICS.hitFlashDuration;
+  victim.hp = Math.max(0, victim.hp - PHYSICS.meleeDamage);
 
-  if (b.hp <= 0) {
-    b.alive = false;
-    b.respawnTimer = physics.botRespawnDelay;
-    b.vx = 0;
-    b.vy = 0;
-    b.vz = 0;
-    b.onGround = true;
-    b.deaths += 1;
-    return { hit: true, killed: true };
+  if (victim.hp <= 0) {
+    killFighter(victim);
+    return { hit: true, killed: true, sprintCrit };
   }
 
-  return { hit: true, killed: false };
+  return { hit: true, killed: false, sprintCrit };
 }
 
-export function stepBot(b: BotState, dt: number, physics: PhysicsPvpSettings = DEFAULT_PHYSICS): boolean {
-  if (!b.alive) {
-    b.hitFlashTimer = 0;
-    b.respawnTimer -= dt;
-    if (b.respawnTimer <= 0) {
-      resetBot(b, true);
-      return true;
+export function tryRaycastPlaceBlock(
+  world: ArenaWorld,
+  actor: FighterState,
+  other: FighterState,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  scratchHit: VoxelRayHit,
+): VoxelCoord | null {
+  if (!actor.alive || actor.blocks <= 0) return null;
+  if (!world.raycastVoxel(ox, oy, oz, dx, dy, dz, PHYSICS.placeReach, scratchHit)) return null;
+  const px = scratchHit.bx + scratchHit.nx;
+  const py = scratchHit.by + scratchHit.ny;
+  const pz = scratchHit.bz + scratchHit.nz;
+  if (fighterIntersectsVoxel(actor, px, py, pz)) return null;
+  if (other.alive && fighterIntersectsVoxel(other, px, py, pz)) return null;
+  if (!world.placeBlock(px, py, pz)) return null;
+  actor.blocks -= 1;
+  return { x: px, y: py, z: pz };
+}
+
+export function tryRaycastBreakBlock(
+  world: ArenaWorld,
+  actor: FighterState,
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  scratchHit: VoxelRayHit,
+): VoxelCoord | null {
+  if (!actor.alive) return null;
+  if (!world.raycastVoxel(ox, oy, oz, dx, dy, dz, PHYSICS.placeReach, scratchHit)) return null;
+  if (!world.isPlaced(scratchHit.bx, scratchHit.by, scratchHit.bz)) return null;
+  if (!world.removeBlock(scratchHit.bx, scratchHit.by, scratchHit.bz)) return null;
+  return { x: scratchHit.bx, y: scratchHit.by, z: scratchHit.bz };
+}
+
+export interface BotRuntime {
+  state: BotAIState;
+  aiAccum: number;
+  reactionTimer: number;
+  aimErrorYaw: number;
+  comboCount: number;
+  comboTarget: number;
+  strafeHoldTimer: number;
+  strafeDir: number;
+  strafeFlipTimer: number;
+  disengageTimer: number;
+  disengageCooldown: number;
+  hadLos: boolean;
+  desiredForward: number;
+  desiredRight: number;
+  desiredSprint: boolean;
+  desiredCrouch: boolean;
+  wantsJump: boolean;
+  jumpIsGapCross: boolean;
+  targetYaw: number;
+  clutchCount: number;
+  rngState: number;
+  rayScratch: VoxelRayHit;
+  gapOut: { hasVoidAhead: boolean; gapWidth: number; hasLanding: boolean };
+}
+
+export function createBotRuntime(seed = 1337): BotRuntime {
+  return {
+    state: 'ENGAGE',
+    aiAccum: 0,
+    reactionTimer: BOT.reactionDelay,
+    aimErrorYaw: 0,
+    comboCount: 0,
+    comboTarget: 2,
+    strafeHoldTimer: 0,
+    strafeDir: 1,
+    strafeFlipTimer: 0.9,
+    disengageTimer: 0,
+    disengageCooldown: 0,
+    hadLos: false,
+    desiredForward: 0,
+    desiredRight: 0,
+    desiredSprint: false,
+    desiredCrouch: false,
+    wantsJump: false,
+    jumpIsGapCross: false,
+    targetYaw: BOT_SPAWN.yaw,
+    clutchCount: 0,
+    rngState: seed >>> 0,
+    rayScratch: createRayHit(),
+    gapOut: { hasVoidAhead: false, gapWidth: 0, hasLanding: false },
+  };
+}
+
+function nextRand(rt: BotRuntime): number {
+  rt.rngState = (rt.rngState * 1664525 + 1013904223) >>> 0;
+  return rt.rngState / 4294967296;
+}
+
+function wrapAngle(a: number): number {
+  let r = a;
+  while (r > Math.PI) r -= Math.PI * 2;
+  while (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
+function probeSupport(world: ArenaWorld, x: number, y: number, z: number, dirX: number, dirZ: number, dist = BOT.edgeProbeDist): boolean {
+  const checkY = y > 0 ? 0 : y;
+  return world.hasSupportAt(x + dirX * dist, checkY, z + dirZ * dist, 0.22);
+}
+
+function measureGap(
+  world: ArenaWorld,
+  x: number,
+  y: number,
+  z: number,
+  dirX: number,
+  dirZ: number,
+  out: { hasVoidAhead: boolean; gapWidth: number; hasLanding: boolean },
+): void {
+  out.hasVoidAhead = false;
+  out.gapWidth = 0;
+  out.hasLanding = false;
+  const checkY = y > 0 ? 0 : y;
+
+  let gapStart = -1;
+  for (let d = 0.65; d <= 6.2; d += 0.35) {
+    const solid = world.hasSupportAt(x + dirX * d, checkY, z + dirZ * d, 0.22);
+    if (!solid && gapStart < 0) {
+      gapStart = d;
+      out.hasVoidAhead = true;
+    } else if (solid && gapStart >= 0) {
+      out.gapWidth = d - gapStart;
+      out.hasLanding = true;
+      return;
     }
-    return false;
+  }
+  if (gapStart >= 0) {
+    out.gapWidth = 6.2 - gapStart;
+  }
+}
+
+function tryBotClutchPlace(world: ArenaWorld, bot: FighterState, player: FighterState): boolean {
+  if (bot.blocks <= 0 || bot.bridgeCooldown > 0) return false;
+  const bx = Math.floor(bot.x);
+  const bz = Math.floor(bot.z);
+  const baseBy = Math.max(-2, Math.min(2, Math.floor(bot.y - 0.15)));
+
+  // Try directly below feet first, then up to 1 block around & 1 block higher/lower attached to solid ground
+  for (let dy = 0; dy >= -1; dy--) {
+    const ty = baseBy + dy;
+    if (world.hasAdjacentSolid(bx, ty, bz) && !fighterIntersectsVoxel(bot, bx, ty, bz) && (!player.alive || !fighterIntersectsVoxel(player, bx, ty, bz))) {
+      if (world.placeBlock(bx, ty, bz)) {
+        bot.blocks -= 1;
+        bot.bridgeCooldown = PHYSICS.bridgeCooldown;
+        return true;
+      }
+    }
   }
 
-  if (b.hitFlashTimer > 0) {
-    b.hitFlashTimer = Math.max(0, b.hitFlashTimer - dt);
-  }
-
-  const speed = Math.hypot(b.vx, b.vz);
-  if (speed > 0.001) {
-    b.x += b.vx * dt;
-    b.z += b.vz * dt;
-    const maxPos = ARENA_HALF_SIZE - BOT_HALF_W;
-    if (b.x > maxPos) {
-      b.x = maxPos;
-      b.vx = 0;
-    } else if (b.x < -maxPos) {
-      b.x = -maxPos;
-      b.vx = 0;
+  for (let ox = -1; ox <= 1; ox++) {
+    for (let oz = -1; oz <= 1; oz++) {
+      if (ox === 0 && oz === 0) continue;
+      const tx = bx + ox;
+      const tz = bz + oz;
+      if (world.hasAdjacentSolid(tx, baseBy, tz) && !fighterIntersectsVoxel(bot, tx, baseBy, tz) && (!player.alive || !fighterIntersectsVoxel(player, tx, baseBy, tz))) {
+        if (world.placeBlock(tx, baseBy, tz)) {
+          bot.blocks -= 1;
+          bot.bridgeCooldown = PHYSICS.bridgeCooldown;
+          return true;
+        }
+      }
     }
-    if (b.z > maxPos) {
-      b.z = maxPos;
-      b.vz = 0;
-    } else if (b.z < -maxPos) {
-      b.z = -maxPos;
-      b.vz = 0;
-    }
-    const friction = b.onGround ? BOT_FRICTION : BOT_FRICTION * 0.25;
-    const nextSpeed = Math.max(0, speed - friction * dt);
-    if (nextSpeed === 0) {
-      b.vx = 0;
-      b.vz = 0;
-    } else {
-      const ratio = nextSpeed / speed;
-      b.vx *= ratio;
-      b.vz *= ratio;
-    }
-  } else {
-    b.vx = 0;
-    b.vz = 0;
-  }
-
-  if (!b.onGround || b.vy > 0) {
-    b.vy -= physics.gravity * dt;
-    b.y += b.vy * dt;
-    if (b.y <= 0) {
-      b.y = 0;
-      b.vy = 0;
-      b.onGround = true;
-    }
-  } else {
-    b.y = 0;
-    b.vy = 0;
   }
 
   return false;
+}
+
+function tryBotBridgeForward(
+  world: ArenaWorld,
+  bot: FighterState,
+  player: FighterState,
+  dirX: number,
+  dirZ: number,
+): boolean {
+  if (bot.blocks <= 0 || bot.bridgeCooldown > 0) return false;
+  const floorY = Math.floor(bot.y) - 1;
+  // Find first unsupported cell along dirX, dirZ within reach that attaches to solid edge
+  for (let d = 0.75; d <= 2.4; d += 0.4) {
+    const tx = Math.floor(bot.x + dirX * d);
+    const tz = Math.floor(bot.z + dirZ * d);
+    if (!world.isSolid(tx, floorY, tz) && world.hasAdjacentSolid(tx, floorY, tz)) {
+      if (!fighterIntersectsVoxel(bot, tx, floorY, tz) && (!player.alive || !fighterIntersectsVoxel(player, tx, floorY, tz))) {
+        if (world.placeBlock(tx, floorY, tz)) {
+          bot.blocks -= 1;
+          bot.bridgeCooldown = PHYSICS.bridgeCooldown;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export interface BotStepResult {
+  input: FighterInput;
+  swung: boolean;
+  hitPlayer: boolean;
+  killedPlayer: boolean;
+  placedBlock: boolean;
+}
+
+const IDLE_INPUT: FighterInput = {
+  right: 0,
+  forward: 0,
+  jump: false,
+  sprint: false,
+  crouch: false,
+};
+
+/**
+ * Competitive Bot AI:
+ * - 10Hz AI decisions, per-step movement & exact-cooldown attacks, zero per-tick allocations.
+ */
+export function stepBotAI(
+  world: ArenaWorld,
+  bot: FighterState,
+  player: FighterState,
+  rt: BotRuntime,
+  dt: number,
+): BotStepResult {
+  let placedBlock = false;
+  let swung = false;
+  let hitPlayer = false;
+  let killedPlayer = false;
+
+  if (!bot.alive) {
+    rt.state = 'RESPAWN';
+    rt.reactionTimer = BOT.reactionDelay;
+    rt.hadLos = false;
+    rt.comboCount = 0;
+    rt.disengageTimer = 0;
+    rt.strafeHoldTimer = 0;
+    return { input: IDLE_INPUT, swung: false, hitPlayer: false, killedPlayer: false, placedBlock: false };
+  }
+
+  if (rt.disengageCooldown > 0) rt.disengageCooldown = Math.max(0, rt.disengageCooldown - dt);
+  if (rt.strafeHoldTimer > 0) rt.strafeHoldTimer = Math.max(0, rt.strafeHoldTimer - dt);
+  if (rt.disengageTimer > 0) rt.disengageTimer = Math.max(0, rt.disengageTimer - dt);
+
+  if (!player.alive) {
+    rt.state = 'ENGAGE';
+    rt.hadLos = false;
+    return { input: IDLE_INPUT, swung: false, hitPlayer: false, killedPlayer: false, placedBlock: false };
+  }
+
+  const dx = player.x - bot.x;
+  const dz = player.z - bot.z;
+  const dist = Math.hypot(dx, dz);
+  const toPlayerX = dist > 0.001 ? dx / dist : 0;
+  const toPlayerZ = dist > 0.001 ? dz / dist : 1;
+  const yawToPlayer = Math.atan2(-dx, -dz);
+
+  // Instantaneous Clutch reflex when knocked toward void and starting to drop
+  const overVoid = !world.hasSupportAt(bot.x, Math.min(0, bot.y), bot.z, 0.2);
+  if (
+    !bot.onGround &&
+    overVoid &&
+    bot.blocks > 0 &&
+    !rt.jumpIsGapCross &&
+    bot.y <= 0.15 &&
+    bot.y >= -3.5 &&
+    bot.vy < 0
+  ) {
+    rt.state = 'CLUTCH';
+    if (tryBotClutchPlace(world, bot, player)) {
+      placedBlock = true;
+      rt.clutchCount += 1;
+    }
+    bot.yaw = yawToPlayer;
+    return {
+      input: {
+        right: 0,
+        forward: 0.75,
+        jump: false,
+        sprint: false,
+        crouch: false,
+      },
+      swung: false,
+      hitPlayer: false,
+      killedPlayer: false,
+      placedBlock,
+    };
+  }
+
+  // 10Hz AI Decision Loop
+  rt.aiAccum -= dt;
+  const hasLos = world.hasLineOfSight(
+    bot.x,
+    bot.y + 1.5,
+    bot.z,
+    player.x,
+    player.y + 1.3,
+    player.z,
+    rt.rayScratch,
+  );
+  if (hasLos && !rt.hadLos) {
+    rt.reactionTimer = BOT.reactionDelay;
+  }
+  rt.hadLos = hasLos;
+
+  if (rt.reactionTimer > 0) {
+    rt.reactionTimer = Math.max(0, rt.reactionTimer - dt);
+  }
+
+  if (rt.aiAccum <= 0) {
+    rt.aiAccum += BOT.decisionInterval;
+
+    // Aim error: ±4° normally, ±1° inside 2 blocks
+    const maxErr = dist <= BOT.closeAimDist ? BOT.aimErrorCloseRad : BOT.aimErrorFarRad;
+    rt.aimErrorYaw = (nextRand(rt) * 2 - 1) * maxErr;
+
+    // Strafe direction flip every 0.6 - 1.2s
+    rt.strafeFlipTimer -= BOT.decisionInterval;
+    if (rt.strafeFlipTimer <= 0) {
+      rt.strafeFlipTimer = BOT.strafeFlipMin + nextRand(rt) * (BOT.strafeFlipMax - BOT.strafeFlipMin);
+      rt.strafeDir *= -1;
+    }
+
+    // Disengage trigger below 6 HP
+    if (bot.hp < BOT.disengageHp && rt.disengageTimer <= 0 && rt.disengageCooldown <= 0) {
+      rt.disengageTimer = BOT.disengageDuration;
+      rt.disengageCooldown = BOT.disengageCooldown;
+      rt.strafeHoldTimer = 0;
+    }
+
+    // Edge positioning check: does player have void close behind them?
+    const voidBehindPlayer = !world.hasSupportAt(
+      player.x + toPlayerX * 1.85,
+      player.y,
+      player.z + toPlayerZ * 1.85,
+      0.22,
+    );
+    const rightX = Math.cos(yawToPlayer);
+    const rightZ = -Math.sin(yawToPlayer);
+    // Check if void lies to left or right of player so bot circles to inland side to put void behind player
+    const voidLeftOfPlayer = !world.hasSupportAt(player.x - rightX * 1.8, player.y, player.z - rightZ * 1.8, 0.22);
+    const voidRightOfPlayer = !world.hasSupportAt(player.x + rightX * 1.8, player.y, player.z + rightZ * 1.8, 0.22);
+
+    rt.wantsJump = false;
+    rt.jumpIsGapCross = false;
+    rt.desiredCrouch = false;
+    rt.desiredSprint = false;
+    rt.desiredForward = 0;
+    rt.desiredRight = 0;
+    rt.targetYaw = yawToPlayer + rt.aimErrorYaw;
+
+    if (rt.reactionTimer > 0) {
+      // Hold briefly during 0.18s perception reaction delay
+    } else if (rt.disengageTimer > 0) {
+      rt.state = 'DISENGAGE';
+      const awayX = -toPlayerX;
+      const awayZ = -toPlayerZ;
+      const safeAway = probeSupport(world, bot.x, bot.y, bot.z, awayX, awayZ);
+      const safeStrafe = probeSupport(world, bot.x, bot.y, bot.z, rightX * rt.strafeDir, rightZ * rt.strafeDir);
+
+      if (dist < BOT.disengageDist && safeAway) {
+        rt.desiredForward = -0.95;
+        rt.desiredRight = safeStrafe ? rt.strafeDir * 0.45 : 0;
+      } else {
+        // Circle at 4+ blocks keeping distance
+        rt.desiredForward = dist < BOT.disengageDist ? -0.45 : 0.15;
+        rt.desiredRight = safeStrafe ? rt.strafeDir * 0.9 : 0;
+      }
+    } else {
+      // Evaluate gap ahead toward player
+      measureGap(world, bot.x, bot.y, bot.z, toPlayerX, toPlayerZ, rt.gapOut);
+      const gap = rt.gapOut;
+
+      if (gap.hasVoidAhead && gap.gapWidth > 3.05 && gap.hasLanding && bot.blocks > 0 && dist > 3.2) {
+        rt.state = 'BRIDGE';
+        rt.desiredForward = 0.72;
+        rt.desiredRight = 0;
+        rt.desiredCrouch = false;
+        rt.desiredSprint = false;
+      } else if (gap.hasVoidAhead && gap.gapWidth <= 3.05 && gap.hasLanding && dist > 2.6) {
+        rt.state = 'ENGAGE';
+        rt.desiredForward = 1.0;
+        rt.desiredRight = 0;
+        rt.desiredSprint = true;
+        rt.wantsJump = bot.onGround;
+        rt.jumpIsGapCross = true;
+      } else if (
+        rt.strafeHoldTimer > 0 ||
+        (dist >= BOT.strafeMinDist && dist <= BOT.strafeMaxDist && bot.attackCooldown > 0.06)
+      ) {
+        rt.state = 'STRAFE';
+        // Put void behind player when near an edge
+        if (voidLeftOfPlayer && !voidRightOfPlayer) {
+          rt.strafeDir = 1;
+        } else if (voidRightOfPlayer && !voidLeftOfPlayer) {
+          rt.strafeDir = -1;
+        }
+        const strafeDirX = rightX * rt.strafeDir;
+        const strafeDirZ = rightZ * rt.strafeDir;
+        const strafeSafe = probeSupport(world, bot.x, bot.y, bot.z, strafeDirX, strafeDirZ);
+        if (!strafeSafe) rt.strafeDir *= -1;
+
+        rt.desiredRight = rt.strafeDir * 0.9;
+        if (dist < BOT.strafeMinDist) {
+          rt.desiredForward = -0.35;
+        } else if (dist > BOT.strafeMaxDist) {
+          rt.desiredForward = 0.55;
+        } else {
+          rt.desiredForward = voidBehindPlayer ? 0.35 : 0.05;
+        }
+        rt.desiredSprint = rt.desiredForward > 0.45;
+        if (bot.onGround && dist <= PHYSICS.meleeReach + 0.4 && nextRand(rt) < BOT.jumpHitChance) {
+          rt.wantsJump = true;
+        }
+      } else {
+        rt.state = 'ENGAGE';
+        rt.desiredForward = 1.0;
+        rt.desiredSprint = true;
+
+        // If player has void near one flank, offset approach to push them toward the void
+        if (voidLeftOfPlayer && !voidRightOfPlayer) {
+          rt.desiredRight = 0.45;
+        } else if (voidRightOfPlayer && !voidLeftOfPlayer) {
+          rt.desiredRight = -0.45;
+        } else if (!hasLos) {
+          rt.desiredRight = rt.strafeDir * 0.75;
+        }
+
+        if (bot.onGround && dist > 2.2 && dist <= 4.3 && nextRand(rt) < BOT.jumpHitChance * 0.75) {
+          rt.wantsJump = true;
+        }
+      }
+    }
+  }
+
+  // Smooth yaw tracking toward targetYaw (keep aim error intact)
+  const yawDiff = wrapAngle(rt.targetYaw - bot.yaw);
+  bot.yaw = wrapAngle(bot.yaw + yawDiff * Math.min(1, dt * 22));
+
+  // Execute BRIDGE step block placement on step
+  if (rt.state === 'BRIDGE') {
+    if (tryBotBridgeForward(world, bot, player, toPlayerX, toPlayerZ)) {
+      placedBlock = true;
+    }
+  }
+
+  // Edge probe safety filter every physics step: never walk blindly into void
+  let finalFwd = rt.desiredForward;
+  let finalRight = rt.desiredRight;
+  let finalSprint = rt.desiredSprint;
+
+  if (bot.onGround && !rt.jumpIsGapCross && (Math.abs(finalFwd) > 0.01 || Math.abs(finalRight) > 0.01)) {
+    const sinY = Math.sin(bot.yaw);
+    const cosY = Math.cos(bot.yaw);
+    const mag = Math.hypot(finalRight, finalFwd) || 1;
+    const nr = finalRight / mag;
+    const nf = finalFwd / mag;
+    const moveWorldX = -sinY * nf + cosY * nr;
+    const moveWorldZ = -cosY * nf - sinY * nr;
+
+    if (!probeSupport(world, bot.x, bot.y, bot.z, moveWorldX, moveWorldZ)) {
+      // Check if pure lateral strafe is safe instead of walking into void
+      const altX = cosY * (rt.strafeDir || 1);
+      const altZ = -sinY * (rt.strafeDir || 1);
+      if (probeSupport(world, bot.x, bot.y, bot.z, altX, altZ)) {
+        finalFwd = 0;
+        finalRight = (rt.strafeDir || 1) * 0.8;
+        finalSprint = false;
+      } else {
+        finalFwd = 0;
+        finalRight = 0;
+        finalSprint = false;
+      }
+    }
+  }
+
+  // Exact cooldown melee attack check every step
+  const playerFallingIntoVoid =
+    player.y < -0.8 && !world.hasSupportAt(player.x, 0, player.z, 0.25);
+  if (
+    !playerFallingIntoVoid &&
+    rt.reactionTimer <= 0 &&
+    rt.disengageTimer <= 0 &&
+    rt.state !== 'BRIDGE' &&
+    hasLos &&
+    dist <= PHYSICS.meleeReach &&
+    bot.attackCooldown <= 0
+  ) {
+    // Align yaw briefly within aim error before swing
+    const swingDot =
+      dist > 0.001
+        ? (dx / dist) * -Math.sin(bot.yaw) + (dz / dist) * -Math.cos(bot.yaw)
+        : 1;
+    if (swingDot >= PHYSICS.meleeMinDot) {
+      swung = true;
+      const res = tryMeleeAttack(bot, player);
+      if (res.hit) {
+        hitPlayer = true;
+        killedPlayer = res.killed;
+        rt.comboCount += 1;
+        if (rt.comboCount >= rt.comboTarget) {
+          rt.comboCount = 0;
+          rt.comboTarget = nextRand(rt) < 0.5 ? BOT.comboMinHits : BOT.comboMaxHits;
+          rt.strafeHoldTimer = BOT.comboStrafeDuration;
+        }
+      }
+    }
+  }
+
+  const jumpNow = rt.wantsJump;
+  rt.wantsJump = false;
+
+  return {
+    input: {
+      right: finalRight,
+      forward: finalFwd,
+      jump: jumpNow,
+      sprint: finalSprint,
+      crouch: rt.desiredCrouch,
+    },
+    swung,
+    hitPlayer,
+    killedPlayer,
+    placedBlock,
+  };
 }

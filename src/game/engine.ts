@@ -1,17 +1,21 @@
 import * as THREE from 'three';
 import { sfx } from './audio';
 import {
-  ARENA_HALF_SIZE,
-  BOT_MAX_HP,
-  HITMARKER_DURATION,
-  attemptMeleeHit,
-  createInitialBot,
-  createInitialPlayer,
-  resetBot,
-  resetPlayer,
-  resolvePlayerBotCollision,
-  stepBot,
-  stepPlayer,
+  ArenaWorld,
+  BOT_SPAWN,
+  BotAIState,
+  PLAYER_SPAWN,
+  PHYSICS,
+  createBotRuntime,
+  createFighter,
+  createRayHit,
+  resetFighter,
+  resolveFighterCollision,
+  stepBotAI,
+  stepFighter,
+  tryMeleeAttack,
+  tryRaycastBreakBlock,
+  tryRaycastPlaceBlock,
 } from './sandboxLogic';
 import { SandboxSettings, createDefaultSettings, sanitizeSettings } from './sandboxSettings';
 
@@ -21,12 +25,21 @@ const FP_MIN_PITCH = -1.42;
 const FP_MAX_PITCH = 1.42;
 const BASE_TOUCH_SENS = 0.006;
 const BASE_MOUSE_SENS = 0.004;
+const MAX_PLACED_INSTANCES = 512;
 
 export interface SandboxSnapshot {
   hitMarker: boolean;
+  playerHp: number;
+  playerMaxHp: number;
+  playerAlive: boolean;
+  playerBlocks: number;
+  playerDeaths: number;
   botHp: number;
   botMaxHp: number;
   botAlive: boolean;
+  botState: BotAIState;
+  botBlocks: number;
+  botDeaths: number;
   sprinting: boolean;
   crouching: boolean;
   speed: number;
@@ -75,80 +88,69 @@ function damp(current: number, target: number, lambda: number, dt: number): numb
   return THREE.MathUtils.lerp(current, target, 1 - Math.exp(-lambda * dt));
 }
 
-/**
- * Single merged vertex-colored 64x64 checker slab + thin side skirt (1 draw call, zero textures).
- */
-function buildCheckerGroundGeometry(): THREE.BufferGeometry {
-  const size = ARENA_HALF_SIZE * 2;
-  const sideSkirt = 4;
-  const totalQuads = size * size + sideSkirt;
-  const verts = new Float32Array(totalQuads * 6 * 3);
-  const norms = new Float32Array(totalQuads * 6 * 3);
-  const cols = new Float32Array(totalQuads * 6 * 3);
+function buildStaticArenaGeometry(world: ArenaWorld): THREE.BufferGeometry {
+  const blocks = world.getStaticList();
+  const faceCount = blocks.length * 6;
+  const verts = new Float32Array(faceCount * 6 * 3);
+  const norms = new Float32Array(faceCount * 6 * 3);
+  const cols = new Float32Array(faceCount * 6 * 3);
 
   const cLight = new THREE.Color(0x88b074);
   const cDark = new THREE.Color(0x789e66);
-  const cSkirt = new THREE.Color(0x526052);
+  const cSide = new THREE.Color(0x695443);
+  const cBottom = new THREE.Color(0x4b3f36);
 
   let ptr = 0;
-  const pushVert = (x: number, y: number, z: number, nx: number, ny: number, nz: number, col: THREE.Color) => {
-    verts[ptr] = x;
-    verts[ptr + 1] = y;
-    verts[ptr + 2] = z;
-    norms[ptr] = nx;
-    norms[ptr + 1] = ny;
-    norms[ptr + 2] = nz;
-    cols[ptr] = col.r;
-    cols[ptr + 1] = col.g;
-    cols[ptr + 2] = col.b;
-    ptr += 3;
+  const pushQuad = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+    nx: number, ny: number, nz: number,
+    col: THREE.Color,
+  ) => {
+    const pushV = (vx: number, vy: number, vz: number) => {
+      verts[ptr] = vx;
+      verts[ptr + 1] = vy;
+      verts[ptr + 2] = vz;
+      norms[ptr] = nx;
+      norms[ptr + 1] = ny;
+      norms[ptr + 2] = nz;
+      cols[ptr] = col.r;
+      cols[ptr + 1] = col.g;
+      cols[ptr + 2] = col.b;
+      ptr += 3;
+    };
+    pushV(ax, ay, az);
+    pushV(bx, by, bz);
+    pushV(cx, cy, cz);
+    pushV(ax, ay, az);
+    pushV(cx, cy, cz);
+    pushV(dx, dy, dz);
   };
 
-  for (let gx = -ARENA_HALF_SIZE; gx < ARENA_HALF_SIZE; gx++) {
-    for (let gz = -ARENA_HALF_SIZE; gz < ARENA_HALF_SIZE; gz++) {
-      const col = (gx + gz) & 1 ? cDark : cLight;
-      const x0 = gx;
-      const x1 = gx + 1;
-      const z0 = gz;
-      const z1 = gz + 1;
-      pushVert(x0, 0, z0, 0, 1, 0, col);
-      pushVert(x0, 0, z1, 0, 1, 0, col);
-      pushVert(x1, 0, z1, 0, 1, 0, col);
-      pushVert(x0, 0, z0, 0, 1, 0, col);
-      pushVert(x1, 0, z1, 0, 1, 0, col);
-      pushVert(x1, 0, z0, 0, 1, 0, col);
-    }
+  for (const b of blocks) {
+    const x0 = b.x;
+    const x1 = b.x + 1;
+    const y0 = b.y;
+    const y1 = b.y + 1;
+    const z0 = b.z;
+    const z1 = b.z + 1;
+    const topCol = (b.x + b.z) & 1 ? cDark : cLight;
+
+    // Top (+Y)
+    pushQuad(x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, 0, 1, 0, topCol);
+    // Bottom (-Y)
+    pushQuad(x0, y0, z1, x0, y0, z0, x1, y0, z0, x1, y0, z1, 0, -1, 0, cBottom);
+    // Front (+Z)
+    pushQuad(x0, y1, z1, x0, y0, z1, x1, y0, z1, x1, y1, z1, 0, 0, 1, cSide);
+    // Back (-Z)
+    pushQuad(x1, y1, z0, x1, y0, z0, x0, y0, z0, x0, y1, z0, 0, 0, -1, cSide);
+    // Left (-X)
+    pushQuad(x0, y1, z0, x0, y0, z0, x0, y0, z1, x0, y1, z1, -1, 0, 0, cSide);
+    // Right (+X)
+    pushQuad(x1, y1, z1, x1, y0, z1, x1, y0, z0, x1, y1, z0, 1, 0, 0, cSide);
   }
-
-  const h = ARENA_HALF_SIZE;
-  const yBot = -2.0;
-  pushVert(-h, 0, -h, 0, 0, -1, cSkirt);
-  pushVert(h, 0, -h, 0, 0, -1, cSkirt);
-  pushVert(h, yBot, -h, 0, 0, -1, cSkirt);
-  pushVert(-h, 0, -h, 0, 0, -1, cSkirt);
-  pushVert(h, yBot, -h, 0, 0, -1, cSkirt);
-  pushVert(-h, yBot, -h, 0, 0, -1, cSkirt);
-
-  pushVert(h, 0, h, 0, 0, 1, cSkirt);
-  pushVert(-h, 0, h, 0, 0, 1, cSkirt);
-  pushVert(-h, yBot, h, 0, 0, 1, cSkirt);
-  pushVert(h, 0, h, 0, 0, 1, cSkirt);
-  pushVert(-h, yBot, h, 0, 0, 1, cSkirt);
-  pushVert(h, yBot, h, 0, 0, 1, cSkirt);
-
-  pushVert(-h, 0, h, -1, 0, 0, cSkirt);
-  pushVert(-h, 0, -h, -1, 0, 0, cSkirt);
-  pushVert(-h, yBot, -h, -1, 0, 0, cSkirt);
-  pushVert(-h, 0, h, -1, 0, 0, cSkirt);
-  pushVert(-h, yBot, -h, -1, 0, 0, cSkirt);
-  pushVert(-h, yBot, h, -1, 0, 0, cSkirt);
-
-  pushVert(h, 0, -h, 1, 0, 0, cSkirt);
-  pushVert(h, 0, h, 1, 0, 0, cSkirt);
-  pushVert(h, yBot, h, 1, 0, 0, cSkirt);
-  pushVert(h, 0, -h, 1, 0, 0, cSkirt);
-  pushVert(h, yBot, h, 1, 0, 0, cSkirt);
-  pushVert(h, yBot, -h, 1, 0, 0, cSkirt);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
@@ -162,13 +164,11 @@ function buildArticulatedRig(
   bodyMat: THREE.Material,
   visorMat: THREE.Material,
   geos: RigGeos,
-  withSword = false,
   swordMat?: THREE.Material,
   hiltMat?: THREE.Material,
 ): CharacterRig {
   const root = new THREE.Group();
 
-  // Hip-anchored upper body group at y = 0.68
   const bodyPivot = new THREE.Group();
   bodyPivot.position.set(0, 0.68, 0);
 
@@ -181,31 +181,31 @@ function buildArticulatedRig(
   const head = new THREE.Mesh(geos.head, bodyMat);
   head.position.set(0, 0.23, 0);
   const visor = new THREE.Mesh(geos.visor, visorMat);
-  visor.position.set(0, 0.24, -0.22); // Faces -Z (forward)
+  visor.position.set(0, 0.24, -0.22);
   headPivot.add(head, visor);
   bodyPivot.add(headPivot);
 
   const leftShoulder = new THREE.Group();
-  leftShoulder.position.set(-0.36, 0.60, 0);
+  leftShoulder.position.set(-0.36, 0.6, 0);
   const leftArm = new THREE.Mesh(geos.arm, bodyMat);
   leftArm.position.set(0, -0.28, 0);
   leftShoulder.add(leftArm);
   bodyPivot.add(leftShoulder);
 
   const rightShoulder = new THREE.Group();
-  rightShoulder.position.set(0.36, 0.60, 0);
+  rightShoulder.position.set(0.36, 0.6, 0);
   const rightArm = new THREE.Mesh(geos.arm, bodyMat);
   rightArm.position.set(0, -0.28, 0);
   rightShoulder.add(rightArm);
 
   let bladeMesh: THREE.Mesh | undefined;
-  if (withSword && swordMat && hiltMat) {
+  if (swordMat && hiltMat) {
     const swordGroup = new THREE.Group();
     swordGroup.position.set(0, -0.54, -0.14);
     swordGroup.rotation.x = Math.PI * 0.42;
     const hilt = new THREE.Mesh(geos.swordHilt, hiltMat);
     const blade = new THREE.Mesh(geos.swordBlade, swordMat);
-    blade.position.set(0, 0.30, 0);
+    blade.position.set(0, 0.3, 0);
     swordGroup.add(hilt, blade);
     rightShoulder.add(swordGroup);
     bladeMesh = blade;
@@ -249,13 +249,21 @@ export class BedWarsEngine {
   private camera: THREE.PerspectiveCamera;
   private settings: SandboxSettings = createDefaultSettings();
 
+  private world = new ArenaWorld();
+  private lastWorldVersion = -1;
+
   private groundGeo: THREE.BufferGeometry;
   private groundMat: THREE.MeshLambertMaterial;
+  private placedGeo: THREE.BoxGeometry;
+  private placedMat: THREE.MeshLambertMaterial;
+  private placedMesh: THREE.InstancedMesh;
+
   private blueMat: THREE.MeshLambertMaterial;
   private redMat: THREE.MeshLambertMaterial;
   private whiteFlashMat: THREE.MeshLambertMaterial;
   private visorMat: THREE.MeshLambertMaterial;
   private swordMat: THREE.MeshLambertMaterial;
+  private botSwordMat: THREE.MeshLambertMaterial;
   private hiltMat: THREE.MeshLambertMaterial;
   private hpBgGeo: THREE.PlaneGeometry;
   private hpBgMat: THREE.MeshBasicMaterial;
@@ -269,9 +277,15 @@ export class BedWarsEngine {
   private botHpGroup: THREE.Group;
   private botHpFill: THREE.Mesh;
 
-  private player = createInitialPlayer();
-  private bot = createInitialBot();
+  private player = createFighter('player', PLAYER_SPAWN);
+  private bot = createFighter('bot', BOT_SPAWN);
+  private botRt = createBotRuntime(1337);
   private botFlashActive = false;
+
+  // Reusable zero-allocation scratch objects
+  private _tmpMatrix = new THREE.Matrix4();
+  private _rayDir = new THREE.Vector3();
+  private _rayHit = createRayHit();
 
   // Camera & animation state
   private camPitch = 0.28;
@@ -280,14 +294,15 @@ export class BedWarsEngine {
   private eyeOffsetY = 1.56;
   private swingTimer = 0;
   private swingDuration = 0.22;
-  private attackCooldown = 0;
+  private botSwingTimer = 0;
   private hitMarkerTimer = 0;
-  private shakeTrauma = 0;
 
   private animTime = 0;
   private walkPhase = 0;
+  private botWalkPhase = 0;
   private prevStepSin = 0;
   private moveBlend = 0;
+  private botMoveBlend = 0;
   private sprintBlend = 0;
   private crouchBlend = 0;
   private airBlend = 0;
@@ -309,12 +324,8 @@ export class BedWarsEngine {
   private lastDragY = 0;
   private modalOpen = false;
 
-  // Snapshot dedupe (zero per-frame React updates unless telemetry enabled)
-  private lastEmittedHitMarker = false;
-  private lastEmittedBotHp = BOT_MAX_HP;
-  private lastEmittedBotAlive = true;
-  private lastEmittedSprinting = false;
-  private lastEmittedCrouching = false;
+  // Snapshot dedupe
+  private lastEmittedKey = '';
   private telemetryAccum = 0;
 
   // Single rAF loop & FPS counter
@@ -379,18 +390,28 @@ export class BedWarsEngine {
     sun.castShadow = false;
     this.scene.add(sun);
 
-    this.groundGeo = buildCheckerGroundGeometry();
+    this.groundGeo = buildStaticArenaGeometry(this.world);
     this.groundMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     const groundMesh = new THREE.Mesh(this.groundGeo, this.groundMat);
     groundMesh.castShadow = false;
     groundMesh.receiveShadow = false;
     this.scene.add(groundMesh);
 
+    this.placedGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.placedMat = new THREE.MeshLambertMaterial({ color: 0xdfb97a });
+    this.placedMesh = new THREE.InstancedMesh(this.placedGeo, this.placedMat, MAX_PLACED_INSTANCES);
+    this.placedMesh.count = 0;
+    this.placedMesh.frustumCulled = false;
+    this.placedMesh.castShadow = false;
+    this.placedMesh.receiveShadow = false;
+    this.scene.add(this.placedMesh);
+
     this.blueMat = new THREE.MeshLambertMaterial({ color: 0x2f7cf6 });
     this.redMat = new THREE.MeshLambertMaterial({ color: 0xe5484d });
     this.whiteFlashMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
     this.visorMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
     this.swordMat = new THREE.MeshLambertMaterial({ color: 0x38bdf8 });
+    this.botSwordMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
     this.hiltMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
     this.hpBgMat = new THREE.MeshBasicMaterial({ color: 0x1e293b });
     this.hpFillMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
@@ -405,10 +426,9 @@ export class BedWarsEngine {
       swordBlade: new THREE.BoxGeometry(0.09, 0.52, 0.04),
     };
 
-    this.playerRig = buildArticulatedRig(this.blueMat, this.visorMat, this.rigGeos, true, this.swordMat, this.hiltMat);
+    this.playerRig = buildArticulatedRig(this.blueMat, this.visorMat, this.rigGeos, this.swordMat, this.hiltMat);
     this.scene.add(this.playerRig.root);
 
-    // Lightweight first-person arm + sword attached to camera
     this.fpArmGroup = new THREE.Group();
     const fpArm = new THREE.Mesh(this.rigGeos.arm, this.blueMat);
     fpArm.rotation.set(-0.9, 0.15, 0.12);
@@ -421,7 +441,7 @@ export class BedWarsEngine {
     this.fpArmGroup.visible = this.settings.camera.perspective === 'first';
     this.camera.add(this.fpArmGroup);
 
-    this.botRig = buildArticulatedRig(this.redMat, this.visorMat, this.rigGeos, false);
+    this.botRig = buildArticulatedRig(this.redMat, this.visorMat, this.rigGeos, this.botSwordMat, this.hiltMat);
     this.scene.add(this.botRig.root);
 
     this.hpBgGeo = new THREE.PlaneGeometry(1.1, 0.14);
@@ -435,6 +455,7 @@ export class BedWarsEngine {
     this.botRig.root.add(this.botHpGroup);
 
     this.applySettings(this.settings);
+    this.syncPlacedBlocksMesh();
     this.syncVisuals(0);
     this.bindEvents();
     this.emitSnapshot(true);
@@ -447,7 +468,6 @@ export class BedWarsEngine {
     const prevPerspective = this.settings.camera.perspective;
     this.settings = sanitizeSettings(next);
 
-    // Renderer & fog
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.settings.camera.pixelRatioCap));
     this.scene.fog = this.settings.camera.fogEnabled ? new THREE.Fog(0x88b8e6, 36, 95) : null;
 
@@ -455,7 +475,6 @@ export class BedWarsEngine {
       this.camPitch = this.settings.camera.perspective === 'first' ? 0 : 0.28;
     }
 
-    // Audio
     sfx.muted = this.settings.audio.muted;
     sfx.masterVolume = this.settings.audio.masterVolume;
 
@@ -508,20 +527,16 @@ export class BedWarsEngine {
   }
 
   triggerAttack(): void {
-    if (this.modalOpen || this.attackCooldown > 0) return;
-    this.attackCooldown = this.settings.physics.attackCooldown;
-    this.swingDuration = Math.max(0.14, Math.min(0.28, this.settings.physics.attackCooldown));
+    if (this.modalOpen || !this.player.alive || this.player.attackCooldown > 0) return;
+    this.swingDuration = 0.24;
     this.swingTimer = this.swingDuration;
 
     if (this.settings.audio.combatSfx) sfx.playSwing();
 
-    const res = attemptMeleeHit(this.player, this.bot, this.settings.physics);
+    const res = tryMeleeAttack(this.player, this.bot);
     if (res.hit) {
-      this.hitMarkerTimer = HITMARKER_DURATION;
+      this.hitMarkerTimer = PHYSICS.hitmarkerDuration;
       this.botFlinch = 1.0;
-      if (this.settings.camera.hitShake) {
-        this.shakeTrauma = Math.min(1, this.shakeTrauma + (res.killed ? 0.65 : 0.35));
-      }
       if (this.settings.audio.combatSfx) {
         sfx.playHitEnemy(res.killed);
       }
@@ -536,16 +551,74 @@ export class BedWarsEngine {
     }
   }
 
+  triggerPlaceBlock(): void {
+    if (this.modalOpen || !this.player.alive || this.player.blocks <= 0) return;
+    const isFirst = this.settings.camera.perspective === 'first';
+    this.camera.getWorldDirection(this._rayDir);
+    const ox = isFirst ? this.camera.position.x : this.player.x;
+    const oy = isFirst ? this.camera.position.y : this.player.y + this.eyeOffsetY;
+    const oz = isFirst ? this.camera.position.z : this.player.z;
+
+    const placed = tryRaycastPlaceBlock(
+      this.world,
+      this.player,
+      this.bot,
+      ox,
+      oy,
+      oz,
+      this._rayDir.x,
+      this._rayDir.y,
+      this._rayDir.z,
+      this._rayHit,
+    );
+    if (placed) {
+      this.swingTimer = 0.16;
+      this.swingDuration = 0.16;
+      this.syncPlacedBlocksMesh();
+      this.emitSnapshot(true);
+    }
+  }
+
+  triggerBreakBlock(): void {
+    if (this.modalOpen || !this.player.alive) return;
+    const isFirst = this.settings.camera.perspective === 'first';
+    this.camera.getWorldDirection(this._rayDir);
+    const ox = isFirst ? this.camera.position.x : this.player.x;
+    const oy = isFirst ? this.camera.position.y : this.player.y + this.eyeOffsetY;
+    const oz = isFirst ? this.camera.position.z : this.player.z;
+
+    const broken = tryRaycastBreakBlock(
+      this.world,
+      this.player,
+      ox,
+      oy,
+      oz,
+      this._rayDir.x,
+      this._rayDir.y,
+      this._rayDir.z,
+      this._rayHit,
+    );
+    if (broken) {
+      this.swingTimer = 0.16;
+      this.swingDuration = 0.16;
+      this.syncPlacedBlocksMesh();
+      this.emitSnapshot(true);
+    }
+  }
+
   resetArena(): void {
-    resetPlayer(this.player);
-    resetBot(this.bot, false);
+    this.world.buildDefaultArena();
+    resetFighter(this.player, false);
+    resetFighter(this.bot, false);
+    this.botRt = createBotRuntime(1337);
     this.camPitch = this.settings.camera.perspective === 'first' ? 0 : 0.28;
     this.swingTimer = 0;
-    this.attackCooldown = 0;
+    this.botSwingTimer = 0;
     this.hitMarkerTimer = 0;
-    this.shakeTrauma = 0;
     this.walkPhase = 0;
+    this.botWalkPhase = 0;
     this.moveBlend = 0;
+    this.botMoveBlend = 0;
     this.sprintBlend = 0;
     this.crouchBlend = 0;
     this.airBlend = 0;
@@ -554,6 +627,7 @@ export class BedWarsEngine {
     this.crouchToggled = false;
     this.sprintToggled = false;
     this.setBotFlash(false);
+    this.syncPlacedBlocksMesh();
     this.syncVisuals(0);
     this.emitSnapshot(true);
   }
@@ -566,6 +640,9 @@ export class BedWarsEngine {
     return {
       player: { ...this.player },
       bot: { ...this.bot },
+      botState: this.botRt.state,
+      botClutchCount: this.botRt.clutchCount,
+      placedBlocksCount: this.world.getPlacedCount(),
       camPitch: this.camPitch,
       fov: this.currentFov,
       hitMarker: this.hitMarkerTimer > 0,
@@ -586,11 +663,14 @@ export class BedWarsEngine {
 
     this.groundGeo.dispose();
     this.groundMat.dispose();
+    this.placedGeo.dispose();
+    this.placedMat.dispose();
     this.blueMat.dispose();
     this.redMat.dispose();
     this.whiteFlashMat.dispose();
     this.visorMat.dispose();
     this.swordMat.dispose();
+    this.botSwordMat.dispose();
     this.hiltMat.dispose();
     this.hpBgGeo.dispose();
     this.hpBgMat.dispose();
@@ -604,6 +684,20 @@ export class BedWarsEngine {
     this.rigGeos.swordHilt.dispose();
     this.rigGeos.swordBlade.dispose();
     this.renderer.dispose();
+  }
+
+  private syncPlacedBlocksMesh(): void {
+    if (this.lastWorldVersion === this.world.version) return;
+    this.lastWorldVersion = this.world.version;
+    let idx = 0;
+    for (const b of this.world.getPlacedList()) {
+      if (idx >= MAX_PLACED_INSTANCES) break;
+      this._tmpMatrix.makeTranslation(b.x + 0.5, b.y + 0.5, b.z + 0.5);
+      this.placedMesh.setMatrixAt(idx, this._tmpMatrix);
+      idx++;
+    }
+    this.placedMesh.count = idx;
+    this.placedMesh.instanceMatrix.needsUpdate = true;
   }
 
   private bindEvents(): void {
@@ -637,6 +731,14 @@ export class BedWarsEngine {
         this.triggerAttack();
         return;
       }
+      if (e.code === 'KeyE' && !e.repeat) {
+        this.triggerPlaceBlock();
+        return;
+      }
+      if ((e.code === 'KeyQ' || e.code === 'KeyB') && !e.repeat) {
+        this.triggerBreakBlock();
+        return;
+      }
       if ((e.code === 'KeyC' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && !e.repeat) {
         if (this.settings.controls.crouchMode === 'toggle') {
           this.crouchToggled = !this.crouchToggled;
@@ -667,6 +769,10 @@ export class BedWarsEngine {
 
     const onPointerDown = (e: PointerEvent) => {
       if (this.modalOpen || e.target !== canvas) return;
+      if (e.pointerType === 'mouse' && e.button === 2) {
+        this.triggerPlaceBlock();
+        return;
+      }
       if (this.dragLookActive && this.lookPointerId !== null && this.lookPointerId !== e.pointerId) return;
       this.dragLookActive = true;
       this.lookPointerId = e.pointerId;
@@ -759,18 +865,21 @@ export class BedWarsEngine {
 
   private syncVisuals(dt: number): void {
     const p = this.player;
+    const b = this.bot;
     const horizSpeed = Math.hypot(p.vx, p.vz);
-    const moving = horizSpeed > 0.2;
+    const moving = p.alive && horizSpeed > 0.2;
+    const botHorizSpeed = Math.hypot(b.vx, b.vz);
+    const botMoving = b.alive && botHorizSpeed > 0.2;
 
     if (dt > 0) {
       this.animTime += dt;
       this.moveBlend = damp(this.moveBlend, moving ? 1 : 0, 14, dt);
+      this.botMoveBlend = damp(this.botMoveBlend, botMoving ? 1 : 0, 14, dt);
       this.sprintBlend = damp(this.sprintBlend, p.sprinting ? 1 : 0, 12, dt);
       this.crouchBlend = damp(this.crouchBlend, p.crouching ? 1 : 0, 16, dt);
       this.airBlend = damp(this.airBlend, p.onGround ? 0 : 1, 14, dt);
       this.landSquash = damp(this.landSquash, 0, 14, dt);
       this.botFlinch = damp(this.botFlinch, 0, 14, dt);
-      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 2.8);
 
       if (moving && p.onGround) {
         const strideRate = p.sprinting ? 14.5 : p.crouching ? 7.5 : 10.8;
@@ -783,29 +892,29 @@ export class BedWarsEngine {
       } else {
         this.prevStepSin = 0;
       }
+
+      if (botMoving && b.onGround) {
+        this.botWalkPhase += dt * (b.sprinting ? 14.5 : 10.8);
+      }
     }
 
     const isFirstPerson = this.settings.camera.perspective === 'first';
-    this.playerRig.root.visible = !isFirstPerson;
-    this.fpArmGroup.visible = isFirstPerson;
+    this.playerRig.root.visible = p.alive && !isFirstPerson;
+    this.fpArmGroup.visible = p.alive && isFirstPerson;
 
-    // Articulated Player Rig Animation
+    // Articulated Player Rig
     const strideAmt = this.moveBlend * (1 - this.airBlend * 0.65) * (0.62 + this.sprintBlend * 0.24 - this.crouchBlend * 0.2);
     const swingSin = Math.sin(this.walkPhase);
     const strideBounce = Math.abs(Math.cos(this.walkPhase)) * 0.065 * this.moveBlend * (1 - this.airBlend);
     const idleBreath = Math.sin(this.animTime * 2.6) * 0.015 * (1 - this.moveBlend);
-
-    // Body pivot compression (crouch + landing squash + walk bounce)
     const crouchDrop = this.crouchBlend * 0.26;
-    const squashDrop = this.landSquash * 0.16;
+    const squashDrop = this.landSquash * 0.14;
+
     this.playerRig.root.position.set(p.x, p.y, p.z);
     this.playerRig.root.rotation.y = p.yaw;
-
     this.playerRig.bodyPivot.position.y = 0.68 - crouchDrop - squashDrop + strideBounce + idleBreath;
-    // Forward torso lean when sprinting/running/crouching
     const runLean = -0.1 * this.moveBlend - 0.12 * this.sprintBlend - 0.22 * this.crouchBlend;
 
-    // Swing windup -> diagonal slash -> recovery
     let swingPitch = 0;
     let swingRoll = 0;
     let torsoTwist = 0;
@@ -827,8 +936,6 @@ export class BedWarsEngine {
 
     this.playerRig.bodyPivot.rotation.set(runLean, torsoTwist, 0);
     this.playerRig.headPivot.rotation.set(-runLean * 0.55, -torsoTwist * 0.4, 0);
-
-    // Legs (with airborne tuck)
     const airLegFront = this.airBlend * 0.35;
     const airLegBack = -this.airBlend * 0.25;
     this.playerRig.leftHip.position.y = 0.68 - crouchDrop * 0.5 - squashDrop * 0.5;
@@ -836,7 +943,6 @@ export class BedWarsEngine {
     this.playerRig.leftHip.rotation.x = swingSin * strideAmt + airLegFront + this.crouchBlend * 0.24;
     this.playerRig.rightHip.rotation.x = -swingSin * strideAmt + airLegBack + this.crouchBlend * 0.24;
 
-    // Arms (counter-swing + air lift + attack slash)
     const idleArmSway = Math.sin(this.animTime * 2.1) * 0.04 * (1 - this.moveBlend);
     this.playerRig.leftShoulder.rotation.set(
       -swingSin * strideAmt * 0.9 + this.airBlend * 0.42 + idleArmSway,
@@ -849,7 +955,6 @@ export class BedWarsEngine {
       -0.06 - this.airBlend * 0.22 + swingRoll,
     );
 
-    // First-person arm/blade swing + walk bob (responsive X for both portrait & landscape)
     const fpBaseX = Math.min(0.42, Math.max(0.24, this.camera.aspect * 0.32));
     const fpBobX = this.settings.camera.viewBobbing ? Math.sin(this.walkPhase) * 0.03 * this.moveBlend : 0;
     const fpBobY = this.settings.camera.viewBobbing ? Math.abs(Math.cos(this.walkPhase)) * 0.025 * this.moveBlend : 0;
@@ -860,7 +965,7 @@ export class BedWarsEngine {
     );
     this.fpArmGroup.rotation.set(swingPitch * 0.55, torsoTwist * 0.5, swingRoll * 0.7);
 
-    // Dynamic FOV & Camera Orbit / First-Person Placement
+    // Camera FOV & Placement
     const targetFov =
       this.settings.camera.fov + (this.settings.camera.sprintFovKick ? this.sprintBlend * 7 : 0);
     if (dt > 0 && Math.abs(this.currentFov - targetFov) > 0.05) {
@@ -873,51 +978,60 @@ export class BedWarsEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    const shake = this.settings.camera.hitShake ? this.shakeTrauma * this.shakeTrauma * 0.09 : 0;
-    const sx = shake > 0 ? (Math.random() * 2 - 1) * shake : 0;
-    const sy = shake > 0 ? (Math.random() * 2 - 1) * shake : 0;
-
     const targetEyeY = 1.56 - crouchDrop * 1.4 - squashDrop * 0.45;
     this.eyeOffsetY = dt > 0 ? damp(this.eyeOffsetY, targetEyeY, 16, dt) : targetEyeY;
-    const viewBobY = this.settings.camera.viewBobbing ? Math.abs(Math.cos(this.walkPhase)) * 0.045 * this.moveBlend * (1 - this.airBlend) : 0;
+    const viewBobY = this.settings.camera.viewBobbing
+      ? Math.abs(Math.cos(this.walkPhase)) * 0.045 * this.moveBlend * (1 - this.airBlend)
+      : 0;
 
     const sinY = Math.sin(p.yaw);
     const cosY = Math.cos(p.yaw);
 
     if (isFirstPerson) {
-      this.camera.position.set(p.x + sx, p.y + this.eyeOffsetY + viewBobY + sy, p.z);
+      this.camera.position.set(p.x, p.y + this.eyeOffsetY + viewBobY, p.z);
       this.camera.rotation.order = 'YXZ';
-      this.camera.rotation.y = p.yaw + sx * 0.25;
-      this.camera.rotation.x = this.camPitch + sy * 0.25;
+      this.camera.rotation.y = p.yaw;
+      this.camera.rotation.x = this.camPitch;
       this.camera.rotation.z = 0;
     } else {
-      this.currentCamDist = dt > 0 ? damp(this.currentCamDist, this.settings.camera.cameraDistance, 12, dt) : this.settings.camera.cameraDistance;
+      this.currentCamDist = dt > 0
+        ? damp(this.currentCamDist, this.settings.camera.cameraDistance, 12, dt)
+        : this.settings.camera.cameraDistance;
       const cosP = Math.cos(this.camPitch);
       const sinP = Math.sin(this.camPitch);
       const pivotY = p.y + this.eyeOffsetY - 0.12 + viewBobY * 0.5;
-      const camX = p.x + sinY * cosP * this.currentCamDist + sx;
+      const camX = p.x + sinY * cosP * this.currentCamDist;
       const camZ = p.z + cosY * cosP * this.currentCamDist;
-      const camY = Math.max(0.45, pivotY + sinP * this.currentCamDist + sy);
+      const camY = Math.max(0.45, pivotY + sinP * this.currentCamDist);
       this.camera.position.set(camX, camY, camZ);
       this.camera.lookAt(p.x - sinY * 1.5, pivotY, p.z - cosY * 1.5);
     }
 
-    // Articulated Bot Rig + Flinch + 3D HP Bar
-    const b = this.bot;
+    // Articulated Bot Rig + Stride + Swing + Flinch + 3D HP Bar
     this.botRig.root.visible = b.alive;
     if (b.alive) {
       this.botRig.root.position.set(b.x, b.y, b.z);
-      this.botRig.root.rotation.y = Math.atan2(-(p.x - b.x), -(p.z - b.z));
+      this.botRig.root.rotation.y = b.yaw;
       this.setBotFlash(b.hitFlashTimer > 0);
 
-      const botIdle = Math.sin(this.animTime * 2.2 + 1.1) * 0.015;
+      const botSwingSin = Math.sin(this.botWalkPhase);
+      const botStride = this.botMoveBlend * (b.onGround ? 0.65 : 0.25);
+      const botBounce = Math.abs(Math.cos(this.botWalkPhase)) * 0.055 * this.botMoveBlend * (b.onGround ? 1 : 0);
+      const botIdle = Math.sin(this.animTime * 2.2 + 1.1) * 0.015 * (1 - this.botMoveBlend);
       const flinchTilt = this.botFlinch * 0.42;
-      this.botRig.bodyPivot.position.y = 0.68 + botIdle - this.botFlinch * 0.08;
-      this.botRig.bodyPivot.rotation.set(flinchTilt, 0, this.botFlinch * 0.12);
-      this.botRig.leftShoulder.rotation.set(-this.botFlinch * 0.75, 0, 0.08 + this.botFlinch * 0.45);
-      this.botRig.rightShoulder.rotation.set(-this.botFlinch * 0.75, 0, -0.08 - this.botFlinch * 0.45);
-      this.botRig.leftHip.rotation.x = -this.botFlinch * 0.25;
-      this.botRig.rightHip.rotation.x = this.botFlinch * 0.2;
+
+      let botSlash = 0;
+      if (this.botSwingTimer > 0) {
+        const s = 1 - this.botSwingTimer / 0.22;
+        botSlash = -1.55 * Math.sin(s * Math.PI);
+      }
+
+      this.botRig.bodyPivot.position.y = 0.68 + botIdle + botBounce - this.botFlinch * 0.08;
+      this.botRig.bodyPivot.rotation.set(flinchTilt - 0.08 * this.botMoveBlend, 0, this.botFlinch * 0.12);
+      this.botRig.leftShoulder.rotation.set(-botSwingSin * botStride - this.botFlinch * 0.75, 0, 0.08 + this.botFlinch * 0.45);
+      this.botRig.rightShoulder.rotation.set(botSwingSin * botStride - this.botFlinch * 0.75 + botSlash, 0, -0.08 - this.botFlinch * 0.45);
+      this.botRig.leftHip.rotation.x = botSwingSin * botStride - this.botFlinch * 0.25;
+      this.botRig.rightHip.rotation.x = -botSwingSin * botStride + this.botFlinch * 0.2;
 
       const ratio = Math.max(0.001, b.hp / b.maxHp);
       this.botHpFill.scale.x = ratio;
@@ -929,32 +1043,26 @@ export class BedWarsEngine {
 
   private emitSnapshot(force = false): void {
     const hitMarker = this.hitMarkerTimer > 0;
-    const botHp = this.bot.hp;
-    const botAlive = this.bot.alive;
-    const sprinting = this.player.sprinting;
-    const crouching = this.player.crouching;
-    const speed = Math.round(Math.hypot(this.player.vx, this.player.vz) * 10) / 10;
+    const key = `${hitMarker}|${this.player.hp}|${this.player.alive}|${this.player.blocks}|${this.player.deaths}|${this.bot.hp}|${this.bot.alive}|${this.botRt.state}|${this.bot.blocks}|${this.bot.deaths}|${this.player.sprinting}|${this.player.crouching}`;
 
-    if (
-      force ||
-      hitMarker !== this.lastEmittedHitMarker ||
-      botHp !== this.lastEmittedBotHp ||
-      botAlive !== this.lastEmittedBotAlive ||
-      sprinting !== this.lastEmittedSprinting ||
-      crouching !== this.lastEmittedCrouching
-    ) {
-      this.lastEmittedHitMarker = hitMarker;
-      this.lastEmittedBotHp = botHp;
-      this.lastEmittedBotAlive = botAlive;
-      this.lastEmittedSprinting = sprinting;
-      this.lastEmittedCrouching = crouching;
+    if (force || key !== this.lastEmittedKey) {
+      this.lastEmittedKey = key;
+      const speed = Math.round(Math.hypot(this.player.vx, this.player.vz) * 10) / 10;
       this.onStateChange({
         hitMarker,
-        botHp,
+        playerHp: this.player.hp,
+        playerMaxHp: this.player.maxHp,
+        playerAlive: this.player.alive,
+        playerBlocks: this.player.blocks,
+        playerDeaths: this.player.deaths,
+        botHp: this.bot.hp,
         botMaxHp: this.bot.maxHp,
-        botAlive,
-        sprinting,
-        crouching,
+        botAlive: this.bot.alive,
+        botState: this.botRt.state,
+        botBlocks: this.bot.blocks,
+        botDeaths: this.bot.deaths,
+        sprinting: this.player.sprinting,
+        crouching: this.player.crouching,
         speed,
         posX: Math.round(this.player.x * 10) / 10,
         posZ: Math.round(this.player.z * 10) / 10,
@@ -1006,8 +1114,8 @@ export class BedWarsEngine {
       this.fpsLastSample = now;
     }
 
-    if (this.attackCooldown > 0) this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
+    if (this.botSwingTimer > 0) this.botSwingTimer = Math.max(0, this.botSwingTimer - dt);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
 
     const kbRight =
@@ -1034,7 +1142,8 @@ export class BedWarsEngine {
           ? this.sprintToggled
           : this.virtualSprintHeld || this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
 
-    stepPlayer(
+    const playerStepRes = stepFighter(
+      this.world,
       this.player,
       {
         right: inputRight,
@@ -1044,9 +1153,7 @@ export class BedWarsEngine {
         crouch: crouchPressed,
       },
       dt,
-      this.settings.physics,
     );
-    resolvePlayerBotCollision(this.player, this.bot);
 
     if (this.player.justJumped && this.settings.audio.movementSfx) {
       sfx.playJump();
@@ -1056,7 +1163,19 @@ export class BedWarsEngine {
       if (this.settings.audio.movementSfx) sfx.playLand();
     }
 
-    const botRespawned = stepBot(this.bot, dt, this.settings.physics);
+    const aiRes = stepBotAI(this.world, this.bot, this.player, this.botRt, dt);
+    if (aiRes.swung) {
+      this.botSwingTimer = 0.22;
+      if (this.settings.audio.combatSfx) sfx.playSwing();
+    }
+    if (aiRes.hitPlayer && this.settings.audio.combatSfx) {
+      sfx.playHitEnemy(aiRes.killedPlayer);
+    }
+
+    const botStepRes = stepFighter(this.world, this.bot, aiRes.input, dt);
+    resolveFighterCollision(this.player, this.bot);
+
+    this.syncPlacedBlocksMesh();
     this.syncVisuals(dt);
 
     if (this.settings.hud.showTelemetry) {
@@ -1066,7 +1185,15 @@ export class BedWarsEngine {
         this.emitSnapshot(true);
       }
     }
-    if (botRespawned || this.hitMarkerTimer === 0) {
+    if (
+      playerStepRes.died ||
+      playerStepRes.respawned ||
+      botStepRes.died ||
+      botStepRes.respawned ||
+      aiRes.hitPlayer ||
+      aiRes.placedBlock ||
+      this.hitMarkerTimer === 0
+    ) {
       this.emitSnapshot();
     }
 

@@ -1,19 +1,16 @@
 import React, { useState } from 'react';
-import { Crosshair, Gamepad2, Sliders, Video, Volume2, X } from 'lucide-react';
+import { Crosshair, Gamepad2, Video, Volume2, X } from 'lucide-react';
 import {
   CROSSHAIR_COLORS,
   DEFAULT_AUDIO,
   DEFAULT_CAMERA,
   DEFAULT_CONTROLS,
   DEFAULT_HUD,
-  DEFAULT_PHYSICS,
-  PHYSICS_PRESETS,
   SandboxSettings,
-  TuningPresetId,
   createDefaultSettings,
 } from '../game/sandboxSettings';
 
-type SettingsTab = 'controls' | 'camera' | 'crosshair' | 'audio' | 'physics';
+type SettingsTab = 'controls' | 'camera' | 'crosshair' | 'audio';
 
 interface SettingsModalProps {
   settings: SandboxSettings;
@@ -26,7 +23,6 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string; Icon: React.FC<{ cla
   { id: 'camera', label: 'Camera', Icon: Video },
   { id: 'crosshair', label: 'Crosshair', Icon: Crosshair },
   { id: 'audio', label: 'Audio', Icon: Volume2 },
-  { id: 'physics', label: 'Physics & PvP', Icon: Sliders },
 ];
 
 interface SliderRowProps {
@@ -138,19 +134,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
     onChange({ ...settings, hud: { ...settings.hud, ...patch } });
   const updateAudio = (patch: Partial<SandboxSettings['audio']>) =>
     onChange({ ...settings, audio: { ...settings.audio, ...patch } });
-  const updatePhysics = (patch: Partial<SandboxSettings['physics']>) =>
-    onChange({ ...settings, physics: { ...settings.physics, ...patch } });
 
   const handleResetTab = () => {
     if (tab === 'controls') onChange({ ...settings, controls: { ...DEFAULT_CONTROLS } });
     else if (tab === 'camera') onChange({ ...settings, camera: { ...DEFAULT_CAMERA } });
     else if (tab === 'crosshair') onChange({ ...settings, hud: { ...DEFAULT_HUD } });
-    else if (tab === 'audio') onChange({ ...settings, audio: { ...DEFAULT_AUDIO } });
-    else onChange({ ...settings, physics: { ...DEFAULT_PHYSICS } });
-  };
-
-  const applyPreset = (id: TuningPresetId) => {
-    updatePhysics(PHYSICS_PRESETS[id].physics);
+    else onChange({ ...settings, audio: { ...DEFAULT_AUDIO } });
   };
 
   return (
@@ -163,10 +152,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
       }}
       onTouchStart={(e) => e.stopPropagation()}
     >
-      <div className="w-full max-w-[680px] max-h-[90vh] flex flex-col rounded-2xl bg-slate-900/95 border border-white/15 text-white shadow-2xl overflow-hidden">
-        {/* Header */}
+      <div className="w-full max-w-[660px] max-h-[90vh] flex flex-col rounded-2xl bg-slate-900/95 border border-white/15 text-white shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-2.5 border-b border-white/10 shrink-0">
-          <h2 className="font-display text-lg font-bold text-white tracking-tight">Settings &amp; Sandbox Tuning</h2>
+          <h2 className="font-display text-lg font-bold text-white tracking-tight">Settings</h2>
           <button
             type="button"
             aria-label="Close Settings"
@@ -178,7 +166,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
           </button>
         </div>
 
-        {/* Tab Bar */}
         <div
           role="tablist"
           aria-label="Settings Categories"
@@ -204,7 +191,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
           ))}
         </div>
 
-        {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 flex-1">
           {tab === 'controls' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3">
@@ -376,11 +362,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   onToggle={() => updateCamera({ viewBobbing: !settings.camera.viewBobbing })}
                 />
                 <ToggleRow
-                  label="Hit Camera Shake"
-                  checked={settings.camera.hitShake}
-                  onToggle={() => updateCamera({ hitShake: !settings.camera.hitShake })}
-                />
-                <ToggleRow
                   label="Distance Fog"
                   checked={settings.camera.fogEnabled}
                   onToggle={() => updateCamera({ fogEnabled: !settings.camera.fogEnabled })}
@@ -462,7 +443,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   onToggle={() => updateHud({ showFps: !settings.hud.showFps })}
                 />
                 <ToggleRow
-                  label="Show Bot HP Readout"
+                  label="Show Bot HP & AI State"
                   checked={settings.hud.showBotHp}
                   onToggle={() => updateHud({ showBotHp: !settings.hud.showBotHp })}
                 />
@@ -509,143 +490,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               />
             </div>
           )}
-
-          {tab === 'physics' && (
-            <div className="space-y-4">
-              <div>
-                <div className="text-xs font-semibold text-slate-400 mb-2">Quick Tuning Presets</div>
-                <div className="flex flex-wrap gap-2">
-                  {(Object.keys(PHYSICS_PRESETS) as TuningPresetId[]).map((pid) => (
-                    <button
-                      key={pid}
-                      type="button"
-                      data-testid={`preset-${pid}`}
-                      onClick={() => applyPreset(pid)}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-slate-950/70 hover:bg-amber-400 hover:text-slate-950 border border-white/15 text-xs font-semibold text-slate-200 whitespace-nowrap cursor-pointer transition-colors"
-                    >
-                      {PHYSICS_PRESETS[pid].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2.5 pt-2 border-t border-white/10">
-                <SliderRow
-                  label="Walk Speed"
-                  valueText={`${settings.physics.walkSpeed.toFixed(1)} u/s`}
-                  value={settings.physics.walkSpeed}
-                  min={4.5}
-                  max={11.0}
-                  step={0.1}
-                  testId="setting-walk-speed"
-                  onChange={(v) => updatePhysics({ walkSpeed: v })}
-                />
-                <SliderRow
-                  label="Sprint Multiplier"
-                  valueText={`${settings.physics.sprintMultiplier.toFixed(2)}×`}
-                  value={settings.physics.sprintMultiplier}
-                  min={1.1}
-                  max={1.6}
-                  step={0.05}
-                  onChange={(v) => updatePhysics({ sprintMultiplier: v })}
-                />
-                <SliderRow
-                  label="Crouch Speed Factor"
-                  valueText={`${Math.round(settings.physics.crouchMultiplier * 100)}%`}
-                  value={settings.physics.crouchMultiplier}
-                  min={0.35}
-                  max={0.75}
-                  step={0.05}
-                  onChange={(v) => updatePhysics({ crouchMultiplier: v })}
-                />
-                <SliderRow
-                  label="Jump Velocity"
-                  valueText={`${settings.physics.jumpVel.toFixed(1)} u/s`}
-                  value={settings.physics.jumpVel}
-                  min={6.5}
-                  max={13.5}
-                  step={0.2}
-                  onChange={(v) => updatePhysics({ jumpVel: v })}
-                />
-                <SliderRow
-                  label="Gravity"
-                  valueText={`${settings.physics.gravity.toFixed(0)} u/s²`}
-                  value={settings.physics.gravity}
-                  min={16}
-                  max={40}
-                  step={1}
-                  onChange={(v) => updatePhysics({ gravity: v })}
-                />
-                <SliderRow
-                  label="Air Control"
-                  valueText={`${Math.round(settings.physics.airControl * 100)}%`}
-                  value={settings.physics.airControl}
-                  min={0.25}
-                  max={1.0}
-                  step={0.05}
-                  onChange={(v) => updatePhysics({ airControl: v })}
-                />
-                <SliderRow
-                  label="Melee Reach"
-                  valueText={`${settings.physics.meleeReach.toFixed(1)} blk`}
-                  value={settings.physics.meleeReach}
-                  min={2.5}
-                  max={6.5}
-                  step={0.1}
-                  onChange={(v) => updatePhysics({ meleeReach: v })}
-                />
-                <SliderRow
-                  label="Melee Damage"
-                  valueText={`${settings.physics.meleeDamage} HP`}
-                  value={settings.physics.meleeDamage}
-                  min={1}
-                  max={10}
-                  step={1}
-                  onChange={(v) => updatePhysics({ meleeDamage: v })}
-                />
-                <SliderRow
-                  label="Attack Cooldown"
-                  valueText={`${Math.round(settings.physics.attackCooldown * 1000)} ms`}
-                  value={settings.physics.attackCooldown}
-                  min={0.12}
-                  max={0.5}
-                  step={0.02}
-                  onChange={(v) => updatePhysics({ attackCooldown: v })}
-                />
-                <SliderRow
-                  label="Knockback Horizontal"
-                  valueText={`${settings.physics.knockbackHorizontal.toFixed(1)} u/s`}
-                  value={settings.physics.knockbackHorizontal}
-                  min={2.0}
-                  max={14.0}
-                  step={0.5}
-                  onChange={(v) => updatePhysics({ knockbackHorizontal: v })}
-                />
-                <SliderRow
-                  label="Knockback Vertical Pop"
-                  valueText={`${settings.physics.knockbackVertical.toFixed(1)} u/s`}
-                  value={settings.physics.knockbackVertical}
-                  min={0.0}
-                  max={8.0}
-                  step={0.2}
-                  onChange={(v) => updatePhysics({ knockbackVertical: v })}
-                />
-                <SliderRow
-                  label="Bot Respawn Delay"
-                  valueText={`${settings.physics.botRespawnDelay.toFixed(1)} s`}
-                  value={settings.physics.botRespawnDelay}
-                  min={0.5}
-                  max={5.0}
-                  step={0.5}
-                  onChange={(v) => updatePhysics({ botRespawnDelay: v })}
-                />
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 px-5 py-3 bg-slate-950/60 border-t border-white/10 shrink-0">
+        <div className="flex items-center justify-between gap-3 px-5 py-2.5 bg-slate-950/60 border-t border-white/10 shrink-0">
           <div className="flex items-center gap-2">
             <button
               type="button"
