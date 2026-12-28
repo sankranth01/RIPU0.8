@@ -2,6 +2,15 @@ export type SprintMode = 'auto' | 'toggle' | 'hold';
 export type CrouchMode = 'toggle' | 'hold';
 export type CameraPerspective = 'third' | 'first';
 export type CrosshairStyle = 'cross' | 'dot' | 'circle' | 'tshape';
+export type HudControlId = 'joystick' | 'jump' | 'hit' | 'place' | 'crouch' | 'cam' | 'break';
+
+export interface HudElementLayout {
+  xPct: number;
+  yPct: number;
+  scale: number;
+}
+
+export type HudLayoutMap = Partial<Record<HudControlId, HudElementLayout>>;
 
 export interface ControlSettings {
   touchSensitivity: number;
@@ -39,6 +48,7 @@ export interface CrosshairHudSettings {
   showFps: boolean;
   showBotHp: boolean;
   showTelemetry: boolean;
+  showHitboxes: boolean;
 }
 
 export interface AudioHapticsSettings {
@@ -54,6 +64,7 @@ export interface SandboxSettings {
   camera: CameraDisplaySettings;
   hud: CrosshairHudSettings;
   audio: AudioHapticsSettings;
+  hudLayout: HudLayoutMap;
 }
 
 export const SETTINGS_STORAGE_KEY = 'skybed_sandbox_settings_v3';
@@ -78,7 +89,7 @@ export const DEFAULT_CONTROLS: ControlSettings = {
   leftHanded: false,
   sprintMode: 'auto',
   crouchMode: 'toggle',
-  showSprintButton: true,
+  showSprintButton: false,
   showCrouchButton: true,
 };
 
@@ -102,6 +113,7 @@ export const DEFAULT_HUD: CrosshairHudSettings = {
   showFps: true,
   showBotHp: true,
   showTelemetry: false,
+  showHitboxes: false,
 };
 
 export const DEFAULT_AUDIO: AudioHapticsSettings = {
@@ -118,6 +130,7 @@ export function createDefaultSettings(): SandboxSettings {
     camera: { ...DEFAULT_CAMERA },
     hud: { ...DEFAULT_HUD },
     audio: { ...DEFAULT_AUDIO },
+    hudLayout: {},
   };
 }
 
@@ -129,6 +142,16 @@ function pickBool(v: unknown, fallback: boolean): boolean {
   return typeof v === 'boolean' ? v : fallback;
 }
 
+const VALID_LAYOUT_KEYS: ReadonlyArray<HudControlId> = [
+  'joystick',
+  'jump',
+  'hit',
+  'place',
+  'crouch',
+  'cam',
+  'break',
+];
+
 export function sanitizeSettings(raw: unknown): SandboxSettings {
   const base = createDefaultSettings();
   if (!raw || typeof raw !== 'object') return base;
@@ -137,14 +160,14 @@ export function sanitizeSettings(raw: unknown): SandboxSettings {
   if (src.controls && typeof src.controls === 'object') {
     const c = src.controls;
     base.controls = {
-      touchSensitivity: clampNum(c.touchSensitivity, 0.3, 2.5, DEFAULT_CONTROLS.touchSensitivity),
-      mouseSensitivity: clampNum(c.mouseSensitivity, 0.3, 2.5, DEFAULT_CONTROLS.mouseSensitivity),
+      touchSensitivity: clampNum(c.touchSensitivity, 0.2, 3.0, DEFAULT_CONTROLS.touchSensitivity),
+      mouseSensitivity: clampNum(c.mouseSensitivity, 0.2, 3.0, DEFAULT_CONTROLS.mouseSensitivity),
       invertY: pickBool(c.invertY, DEFAULT_CONTROLS.invertY),
-      joystickScale: clampNum(c.joystickScale, 0.75, 1.35, DEFAULT_CONTROLS.joystickScale),
-      joystickOpacity: clampNum(c.joystickOpacity, 0.35, 1.0, DEFAULT_CONTROLS.joystickOpacity),
+      joystickScale: clampNum(c.joystickScale, 0.7, 1.4, DEFAULT_CONTROLS.joystickScale),
+      joystickOpacity: clampNum(c.joystickOpacity, 0.3, 1.0, DEFAULT_CONTROLS.joystickOpacity),
       joystickDeadzone: clampNum(c.joystickDeadzone, 2, 20, DEFAULT_CONTROLS.joystickDeadzone),
-      buttonScale: clampNum(c.buttonScale, 0.75, 1.35, DEFAULT_CONTROLS.buttonScale),
-      buttonOpacity: clampNum(c.buttonOpacity, 0.35, 1.0, DEFAULT_CONTROLS.buttonOpacity),
+      buttonScale: clampNum(c.buttonScale, 0.7, 1.4, DEFAULT_CONTROLS.buttonScale),
+      buttonOpacity: clampNum(c.buttonOpacity, 0.3, 1.0, DEFAULT_CONTROLS.buttonOpacity),
       leftHanded: pickBool(c.leftHanded, DEFAULT_CONTROLS.leftHanded),
       sprintMode:
         c.sprintMode === 'auto' || c.sprintMode === 'toggle' || c.sprintMode === 'hold'
@@ -191,6 +214,7 @@ export function sanitizeSettings(raw: unknown): SandboxSettings {
       showFps: pickBool(h.showFps, DEFAULT_HUD.showFps),
       showBotHp: pickBool(h.showBotHp, DEFAULT_HUD.showBotHp),
       showTelemetry: pickBool(h.showTelemetry, DEFAULT_HUD.showTelemetry),
+      showHitboxes: pickBool(h.showHitboxes, DEFAULT_HUD.showHitboxes),
     };
   }
 
@@ -203,6 +227,23 @@ export function sanitizeSettings(raw: unknown): SandboxSettings {
       movementSfx: pickBool(a.movementSfx, DEFAULT_AUDIO.movementSfx),
       haptics: pickBool(a.haptics, DEFAULT_AUDIO.haptics),
     };
+  }
+
+  if (src.hudLayout && typeof src.hudLayout === 'object') {
+    const layoutSrc = src.hudLayout as Record<string, unknown>;
+    const cleanLayout: HudLayoutMap = {};
+    for (const id of VALID_LAYOUT_KEYS) {
+      const entry = layoutSrc[id];
+      if (entry && typeof entry === 'object') {
+        const e = entry as Record<string, unknown>;
+        cleanLayout[id] = {
+          xPct: clampNum(e.xPct, 2, 98, 50),
+          yPct: clampNum(e.yPct, 2, 98, 50),
+          scale: clampNum(e.scale, 0.6, 1.6, 1.0),
+        };
+      }
+    }
+    base.hudLayout = cleanLayout;
   }
 
   return base;

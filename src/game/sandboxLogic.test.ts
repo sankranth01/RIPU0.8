@@ -206,10 +206,49 @@ test('raycast place/break updates block count cleanly and settings contain no ph
   assert.deepEqual(broken, placed);
   assert.equal(world.isPlaced(placed.x, placed.y, placed.z), false);
 
-  // Settings lock: ignore injected physics properties
+  // Settings lock: ignore injected physics properties & clamp HUD/sensitivity bounds
   const sanitized = sanitizeSettings({
-    controls: { leftHanded: true },
+    controls: { leftHanded: true, touchSensitivity: 5.0, buttonScale: 0.2, buttonOpacity: 0.1 },
+    hud: { showHitboxes: true },
+    hudLayout: { jump: { xPct: 99, yPct: 1, scale: 3.0 } },
     physics: { walkSpeed: 99 },
   }) as unknown as Record<string, unknown>;
   assert.equal('physics' in sanitized, false);
+  assert.equal((sanitized.controls as { touchSensitivity: number }).touchSensitivity, 3.0);
+  assert.equal((sanitized.controls as { buttonScale: number }).buttonScale, 0.7);
+  assert.equal((sanitized.controls as { buttonOpacity: number }).buttonOpacity, 0.3);
+  assert.equal((sanitized.hud as { showHitboxes: boolean }).showHitboxes, true);
+  assert.deepEqual((sanitized.hudLayout as { jump: unknown }).jump, { xPct: 98, yPct: 2, scale: 1.6 });
 });
+
+test('hudLayout clamps custom positions safely across landscape and portrait viewports', async () => {
+  const { HUD_CONTROL_SPECS, pxToClampedPct, resolveAllControlPlacements, resolveControlPlacement } = await import(
+    './hudLayout.ts'
+  );
+  const saved = pxToClampedPct('jump', 5000, -100, 1.5, 1.2, 1.0, 844, 390);
+  assert.ok(saved.xPct <= 98 && saved.yPct >= 2);
+  assert.equal(saved.scale, 1.5);
+
+  const portrait = resolveControlPlacement('jump', { jump: saved }, 390, 844, false, 1.2, 1.0);
+  const halfW = (76 * portrait.effectiveScale) / 2;
+  const halfH = (76 * portrait.effectiveScale) / 2;
+  assert.ok(portrait.x + halfW <= 390 - 11.9);
+  assert.ok(portrait.y - halfH >= 55.9);
+
+  // Dragging HIT onto BREAK/CAM zone in landscape still de-overlaps cleanly in 390x844 portrait
+  const customHit = pxToClampedPct('hit', 650, 290, 1.25, 1.15, 1.0, 844, 390);
+  const resolved = resolveAllControlPlacements({ hit: customHit }, 390, 844, false, 1.15, 1.0);
+  const keys = Object.keys(resolved) as Array<keyof typeof resolved>;
+  for (let i = 0; i < keys.length; i++) {
+    for (let j = i + 1; j < keys.length; j++) {
+      const a = resolved[keys[i]];
+      const b = resolved[keys[j]];
+      const specA = HUD_CONTROL_SPECS[keys[i]];
+      const specB = HUD_CONTROL_SPECS[keys[j]];
+      const overlapX = (specA.width * a.effectiveScale + specB.width * b.effectiveScale) * 0.5 - Math.abs(b.x - a.x);
+      const overlapY = (specA.height * a.effectiveScale + specB.height * b.effectiveScale) * 0.5 - Math.abs(b.y - a.y);
+      assert.ok(!(overlapX > 1 && overlapY > 1), `Unexpected overlap between ${keys[i]} and ${keys[j]}`);
+    }
+  }
+});
+

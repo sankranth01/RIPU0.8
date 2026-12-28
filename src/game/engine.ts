@@ -9,6 +9,7 @@ import {
   createBotRuntime,
   createFighter,
   createRayHit,
+  getFighterHeight,
   resetFighter,
   resolveFighterCollision,
   stepBotAI,
@@ -276,6 +277,11 @@ export class BedWarsEngine {
   private botRig: CharacterRig;
   private botHpGroup: THREE.Group;
   private botHpFill: THREE.Mesh;
+  private hitboxEdgeGeo: THREE.EdgesGeometry;
+  private playerHitboxMat: THREE.LineBasicMaterial;
+  private botHitboxMat: THREE.LineBasicMaterial;
+  private playerHitboxLine: THREE.LineSegments;
+  private botHitboxLine: THREE.LineSegments;
 
   private player = createFighter('player', PLAYER_SPAWN);
   private bot = createFighter('bot', BOT_SPAWN);
@@ -453,6 +459,18 @@ export class BedWarsEngine {
     this.botHpFill.position.z = 0.01;
     this.botHpGroup.add(hpBg, this.botHpFill);
     this.botRig.root.add(this.botHpGroup);
+
+    const hbUnitBox = new THREE.BoxGeometry(PHYSICS.fighterHalfW * 2, 1, PHYSICS.fighterHalfW * 2);
+    this.hitboxEdgeGeo = new THREE.EdgesGeometry(hbUnitBox);
+    hbUnitBox.dispose();
+    this.playerHitboxMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+    this.botHitboxMat = new THREE.LineBasicMaterial({ color: 0xfacc15 });
+    this.playerHitboxLine = new THREE.LineSegments(this.hitboxEdgeGeo, this.playerHitboxMat);
+    this.botHitboxLine = new THREE.LineSegments(this.hitboxEdgeGeo, this.botHitboxMat);
+    this.playerHitboxLine.visible = false;
+    this.botHitboxLine.visible = false;
+    this.playerRig.root.add(this.playerHitboxLine);
+    this.botRig.root.add(this.botHitboxLine);
 
     this.applySettings(this.settings);
     this.syncPlacedBlocksMesh();
@@ -683,6 +701,9 @@ export class BedWarsEngine {
     this.rigGeos.leg.dispose();
     this.rigGeos.swordHilt.dispose();
     this.rigGeos.swordBlade.dispose();
+    this.hitboxEdgeGeo.dispose();
+    this.playerHitboxMat.dispose();
+    this.botHitboxMat.dispose();
     this.renderer.dispose();
   }
 
@@ -1039,6 +1060,20 @@ export class BedWarsEngine {
       this.hpFillMat.color.setHex(ratio > 0.5 ? 0x22c55e : ratio > 0.25 ? 0xf59e0b : 0xef4444);
       this.botHpGroup.lookAt(this.camera.position);
     }
+
+    const showHb = this.settings.hud.showHitboxes;
+    this.playerHitboxLine.visible = showHb && p.alive && !isFirstPerson;
+    if (this.playerHitboxLine.visible) {
+      const ph = getFighterHeight(p);
+      this.playerHitboxLine.scale.set(1, ph, 1);
+      this.playerHitboxLine.position.y = ph * 0.5;
+    }
+    this.botHitboxLine.visible = showHb && b.alive;
+    if (this.botHitboxLine.visible) {
+      const bh = getFighterHeight(b);
+      this.botHitboxLine.scale.set(1, bh, 1);
+      this.botHitboxLine.position.y = bh * 0.5;
+    }
   }
 
   private emitSnapshot(force = false): void {
@@ -1114,6 +1149,13 @@ export class BedWarsEngine {
       this.fpsLastSample = now;
     }
 
+    if (this.modalOpen) {
+      this.syncVisuals(0);
+      this.renderer.render(this.scene, this.camera);
+      this.scheduleNextTick();
+      return;
+    }
+
     if (this.swingTimer > 0) this.swingTimer = Math.max(0, this.swingTimer - dt);
     if (this.botSwingTimer > 0) this.botSwingTimer = Math.max(0, this.botSwingTimer - dt);
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
@@ -1124,23 +1166,21 @@ export class BedWarsEngine {
     const kbFwd =
       (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
       (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
-    const inputRight = this.modalOpen ? 0 : Math.max(-1, Math.min(1, kbRight + this.joyX));
-    const inputFwd = this.modalOpen ? 0 : Math.max(-1, Math.min(1, kbFwd + this.joyY));
-    const jumpPressed = !this.modalOpen && (this.virtualJump || this.keys.has('Space'));
+    const inputRight = Math.max(-1, Math.min(1, kbRight + this.joyX));
+    const inputFwd = Math.max(-1, Math.min(1, kbFwd + this.joyY));
+    const jumpPressed = this.virtualJump || this.keys.has('Space');
 
     const crouchPressed =
-      !this.modalOpen &&
-      (this.settings.controls.crouchMode === 'toggle'
+      this.settings.controls.crouchMode === 'toggle'
         ? this.crouchToggled
-        : this.virtualCrouchHeld || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC'));
+        : this.virtualCrouchHeld || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyC');
 
     const sprintPressed =
-      !this.modalOpen &&
-      (this.settings.controls.sprintMode === 'auto'
+      this.settings.controls.sprintMode === 'auto'
         ? true
         : this.settings.controls.sprintMode === 'toggle'
           ? this.sprintToggled
-          : this.virtualSprintHeld || this.keys.has('ControlLeft') || this.keys.has('ControlRight'));
+          : this.virtualSprintHeld || this.keys.has('ControlLeft') || this.keys.has('ControlRight');
 
     const playerStepRes = stepFighter(
       this.world,

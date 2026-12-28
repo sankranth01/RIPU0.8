@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Crosshair, Gamepad2, Video, Volume2, X } from 'lucide-react';
+import { Crosshair, Gamepad2, Move, Video, Volume2, X } from 'lucide-react';
 import {
   CROSSHAIR_COLORS,
   DEFAULT_AUDIO,
@@ -16,6 +16,7 @@ interface SettingsModalProps {
   settings: SandboxSettings;
   onChange: (next: SandboxSettings) => void;
   onClose: () => void;
+  onEnterEditHud: () => void;
 }
 
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string; Icon: React.FC<{ className?: string }> }> = [
@@ -123,7 +124,12 @@ function SegmentedRow<T extends string>({
   );
 }
 
-export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange, onClose }) => {
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  settings,
+  onChange,
+  onClose,
+  onEnterEditHud,
+}) => {
   const [tab, setTab] = useState<SettingsTab>('controls');
 
   const updateControls = (patch: Partial<SandboxSettings['controls']>) =>
@@ -199,8 +205,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   label="Touch Look Sensitivity"
                   valueText={`${settings.controls.touchSensitivity.toFixed(1)}×`}
                   value={settings.controls.touchSensitivity}
-                  min={0.3}
-                  max={2.5}
+                  min={0.2}
+                  max={3.0}
                   step={0.1}
                   testId="setting-touch-sens"
                   onChange={(v) => updateControls({ touchSensitivity: v })}
@@ -209,17 +215,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   label="Mouse Sensitivity"
                   valueText={`${settings.controls.mouseSensitivity.toFixed(1)}×`}
                   value={settings.controls.mouseSensitivity}
-                  min={0.3}
-                  max={2.5}
+                  min={0.2}
+                  max={3.0}
                   step={0.1}
+                  testId="setting-mouse-sens"
                   onChange={(v) => updateControls({ mouseSensitivity: v })}
                 />
                 <SliderRow
                   label="Joystick Size"
                   valueText={`${Math.round(settings.controls.joystickScale * 100)}%`}
                   value={settings.controls.joystickScale}
-                  min={0.75}
-                  max={1.35}
+                  min={0.7}
+                  max={1.4}
                   step={0.05}
                   testId="setting-joy-scale"
                   onChange={(v) => updateControls({ joystickScale: v })}
@@ -228,9 +235,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   label="Joystick Opacity"
                   valueText={`${Math.round(settings.controls.joystickOpacity * 100)}%`}
                   value={settings.controls.joystickOpacity}
-                  min={0.35}
+                  min={0.3}
                   max={1.0}
                   step={0.05}
+                  testId="setting-joy-opacity"
                   onChange={(v) => updateControls({ joystickOpacity: v })}
                 />
                 <SliderRow
@@ -246,21 +254,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
 
               <div className="space-y-3">
                 <SliderRow
-                  label="Action Buttons Size"
+                  label="HUD UI Scale"
                   valueText={`${Math.round(settings.controls.buttonScale * 100)}%`}
                   value={settings.controls.buttonScale}
-                  min={0.75}
-                  max={1.35}
+                  min={0.7}
+                  max={1.4}
                   step={0.05}
+                  testId="setting-ui-scale"
                   onChange={(v) => updateControls({ buttonScale: v })}
                 />
                 <SliderRow
-                  label="Action Buttons Opacity"
+                  label="HUD UI Opacity"
                   valueText={`${Math.round(settings.controls.buttonOpacity * 100)}%`}
                   value={settings.controls.buttonOpacity}
-                  min={0.35}
+                  min={0.3}
                   max={1.0}
                   step={0.05}
+                  testId="setting-ui-opacity"
                   onChange={(v) => updateControls({ buttonOpacity: v })}
                 />
                 <SegmentedRow
@@ -453,6 +463,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
                   testId="setting-show-telemetry"
                   onToggle={() => updateHud({ showTelemetry: !settings.hud.showTelemetry })}
                 />
+                <ToggleRow
+                  label="Hitbox Debug Wireframes"
+                  checked={settings.hud.showHitboxes}
+                  testId="setting-show-hitboxes"
+                  onToggle={() => updateHud({ showHitboxes: !settings.hud.showHitboxes })}
+                />
               </div>
             </div>
           )}
@@ -462,6 +478,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               <ToggleRow
                 label="Mute All Audio"
                 checked={settings.audio.muted}
+                testId="setting-mute-audio"
                 onToggle={() => updateAudio({ muted: !settings.audio.muted })}
               />
               <SliderRow
@@ -492,7 +509,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-3 px-5 py-2.5 bg-slate-950/60 border-t border-white/10 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 bg-slate-950/60 border-t border-white/10 shrink-0">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -510,14 +527,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ settings, onChange
               Reset All
             </button>
           </div>
-          <button
-            type="button"
-            data-testid="settings-done-btn"
-            onClick={onClose}
-            className="min-h-[38px] px-5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold whitespace-nowrap cursor-pointer"
-          >
-            Done
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="settings-edit-hud-btn"
+              onClick={onEnterEditHud}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/60 text-sky-100 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Move className="w-3.5 h-3.5 shrink-0" />
+              <span>Edit HUD</span>
+            </button>
+            <button
+              type="button"
+              data-testid="settings-done-btn"
+              onClick={onClose}
+              className="min-h-[38px] px-5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold whitespace-nowrap cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
         </div>
       </div>
     </div>

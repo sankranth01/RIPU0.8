@@ -4,9 +4,11 @@ interface VirtualJoystickProps {
   onMove?: (x: number, y: number) => void;
   onVirtualKey?: (code: string, down: boolean) => void;
   scale?: number;
+  itemScale?: number;
   opacity?: number;
   deadzone?: number;
-  originCorner?: 'bottom left' | 'bottom right';
+  originCorner?: 'bottom left' | 'bottom right' | 'center';
+  disabled?: boolean;
 }
 
 const OUTER_SIZE = 130;
@@ -17,10 +19,12 @@ const MOVE_KEYS = ['KeyW', 'KeyA', 'KeyS', 'KeyD'] as const;
 export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
   onMove,
   onVirtualKey,
-  scale = 1,
-  opacity = 1,
+  scale,
+  itemScale = 1,
+  opacity,
   deadzone = 8,
   originCorner = 'bottom left',
+  disabled = false,
 }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
@@ -120,12 +124,21 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
     };
   }, [releaseAll]);
 
+  useEffect(() => {
+    if (disabled) {
+      releaseAll();
+    }
+  }, [disabled, releaseAll]);
+
+  const scaleExpr = scale !== undefined ? `${scale * itemScale}` : `calc(var(--joy-scale, var(--hud-scale, 1)) * ${itemScale})`;
+  const opacityExpr = opacity !== undefined ? `${opacity}` : 'var(--joy-opacity, var(--hud-opacity, 1))';
+
   return (
     <div
       style={{
-        transform: scale !== 1 ? `scale(${scale})` : undefined,
+        transform: `scale(${scaleExpr})`,
         transformOrigin: originCorner,
-        opacity,
+        opacity: opacityExpr,
       }}
       className="pointer-events-none"
     >
@@ -136,6 +149,7 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
         data-testid="virtual-joystick"
         data-active={active ? 'true' : 'false'}
         onPointerDown={(e) => {
+          if (disabled) return;
           e.stopPropagation();
           e.preventDefault();
           if (pointerIdRef.current !== null && pointerIdRef.current !== e.pointerId) return;
@@ -149,12 +163,14 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
           updateFromClient(e.clientX, e.clientY);
         }}
         onPointerMove={(e) => {
+          if (disabled) return;
           e.stopPropagation();
           if (pointerIdRef.current !== e.pointerId) return;
           e.preventDefault();
           updateFromClient(e.clientX, e.clientY);
         }}
         onPointerUp={(e) => {
+          if (disabled) return;
           e.stopPropagation();
           if (pointerIdRef.current !== e.pointerId) return;
           e.preventDefault();
@@ -168,6 +184,7 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
           releaseAll();
         }}
         onPointerCancel={(e) => {
+          if (disabled) return;
           e.stopPropagation();
           if (pointerIdRef.current === e.pointerId) {
             releaseAll();
@@ -176,12 +193,16 @@ export const VirtualJoystick: React.FC<VirtualJoystickProps> = ({
         onLostPointerCapture={() => {
           if (pointerIdRef.current !== null) releaseAll();
         }}
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
+        onTouchStart={(e) => {
+          if (!disabled) e.stopPropagation();
+        }}
+        onTouchMove={(e) => {
+          if (!disabled) e.stopPropagation();
+        }}
         onContextMenu={(e) => e.preventDefault()}
-        className={`relative pointer-events-auto touch-none select-none rounded-full flex items-center justify-center shrink-0 border-2 ${
-          active ? 'bg-slate-950/60 border-white/80' : 'bg-slate-950/40 border-white/40'
-        }`}
+        className={`relative touch-none select-none rounded-full flex items-center justify-center shrink-0 border-2 ${
+          disabled ? 'pointer-events-none' : 'pointer-events-auto'
+        } ${active ? 'bg-slate-950/60 border-white/80' : 'bg-slate-950/40 border-white/40'}`}
         style={{
           width: OUTER_SIZE,
           height: OUTER_SIZE,
